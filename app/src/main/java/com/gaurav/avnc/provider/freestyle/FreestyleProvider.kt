@@ -14,9 +14,11 @@ import com.gaurav.avnc.provider.endpoint
 import com.gaurav.avnc.provider.cacheScope
 import com.gaurav.avnc.provider.instabox.ProviderProtocolApi
 import com.gaurav.avnc.provider.instabox.ProviderHttpException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -105,7 +107,7 @@ class FreestyleProvider(
         }
         // Resolve a slug before creating/revoking an identity. A cached lease belongs only to this resolved VM.
         val vm = awaitRunning(api, key, settings.machineId)
-        if (stored != null && reusable == null) {
+        if (stored != null && (forceTokenRefresh || reusable == null || reusable.vmId != vm.id)) {
             runCatching { api.deleteIdentity(key, stored.identityId) }
             leaseStore?.clear(cacheScope, stored.identityId)
         }
@@ -123,9 +125,13 @@ class FreestyleProvider(
             prepared(settings, vm.id, token, expiry,
                     FreestyleIdentityLease(api, key, identity, leaseStore, cacheScope))
         } catch (failure: Throwable) {
-            leaseStore?.clear(cacheScope, identity)
-            val cleanup = runCatching { api.deleteIdentity(key, identity) }
-            cleanup.exceptionOrNull()?.let(failure::addSuppressed)
+            // Revoke a just-created identity even if app/activity cancellation reached this coroutine.
+            // The remote token's bounded lifetime remains the fallback for process death/network loss.
+            withContext(NonCancellable) {
+                leaseStore?.clear(cacheScope, identity)
+                val cleanup = runCatching { api.deleteIdentity(key, identity) }
+                cleanup.exceptionOrNull()?.let(failure::addSuppressed)
+            }
             throw failure
         }
     }

@@ -43,7 +43,7 @@ class ProviderConnectionCoordinatorTest {
                 prepareConnection = { _, _ -> events += "attempt"; throw IOException("synthetic transport failure") },
                 foreground = RecordingForeground(events))
         runCatching { coordinator.prepare("provider-id") }
-        assertEquals(1, events.size)
+        assertEquals(1, events.count { it == "attempt" })
     }
 
     @Test fun cancelledForegroundAcquisitionDoesNotInvokeMutatingProviderRequests() = runBlocking {

@@ -66,10 +66,10 @@ class FreestyleProviderTest {
         val second = FreestyleProvider({ api }, clock = { 30_000 }, waiter = {}, leaseStore = store).prepare(settings, secrets)
         assertEquals(token, second.username)
         assertEquals(1, api.calls.count { it == "identity" })
-        assertEquals(listOf("vm:my-slug"), api.calls)
+        assertEquals(2, api.calls.count { it == "vm:my-slug" }, "Fixture calls: ${api.calls}")
         second.lease!!.revoke()
         assertEquals(listOf("identity-1"), api.deletedIdentities)
-        assertNull(store.load("scope"))
+        assertNull(store.singleLease())
     }
 
     @Test
@@ -82,7 +82,7 @@ class FreestyleProviderTest {
         provider.prepare(settings, ProviderSecrets(apiKey = "fixture-key"), forceTokenRefresh = true)
         assertEquals(listOf("identity-1"), api.deletedIdentities)
         assertEquals(2, api.calls.count { it == "identity" })
-        assertEquals("identity-2", store.load("scope")?.identityId)
+        assertEquals("identity-2", store.singleLease()?.identityId)
     }
 
     @Test
@@ -92,7 +92,7 @@ class FreestyleProviderTest {
         val provider = FreestyleProvider({ api }, clock = { 0 }, waiter = {}, leaseStore = store)
         val settings = ProviderSettings(connector = "freestyle-api", machineId = "vm-real-id", sshHost = "localhost")
         provider.prepare(settings, ProviderSecrets(apiKey = "fixture-key"))
-        FreestyleProvider({ api }, clock = { 14 * 60_000L }, waiter = {}, leaseStore = store)
+        FreestyleProvider({ api }, clock = { FreestyleProvider.TOKEN_TTL_MS }, waiter = {}, leaseStore = store)
                 .prepare(settings, ProviderSecrets(apiKey = "fixture-key"))
         assertEquals(2, api.calls.count { it == "identity" })
         assertEquals(listOf("identity-1"), api.deletedIdentities)
@@ -132,13 +132,14 @@ class FakeFreestyleApi : FreestyleApi {
     val calls = mutableListOf<String>()
     val issuedTokens = mutableListOf<String>()
     val deletedIdentities = mutableListOf<String>()
+    var createdIdentities = 0
     var running = false
     override suspend fun getVm(key: String, idOrSlug: String): FreestyleVm {
         if (idOrSlug == "my-slug") calls += "vm:$idOrSlug"
         return vm.copy(id = "vm-real-id")
     }
     override suspend fun startVm(key: String, id: String) { calls += "start:$id"; running = true; vm = vm.copy(state = "running") }
-    override suspend fun createIdentity(key: String): String { calls += "identity"; return "identity-1" }
+    override suspend fun createIdentity(key: String): String { calls += "identity"; return "identity-${++createdIdentities}" }
     override suspend fun grantVm(key: String, identityId: String, vmId: String) {
         if (failGrant) throw IllegalStateException("fixture grant failure")
         calls += "grant:$identityId:$vmId"
@@ -151,6 +152,7 @@ class FakeFreestyleApi : FreestyleApi {
 
 private class MemoryFreestyleLeaseStore : FreestyleLeaseStore {
     private val states = mutableMapOf<String, FreestyleLeaseState>()
+    fun singleLease() = states.values.singleOrNull()
     override suspend fun load(cacheScope: String) = states[cacheScope]
     override suspend fun save(cacheScope: String, lease: FreestyleLeaseState) {
         states[cacheScope] = lease

@@ -9,7 +9,7 @@ import com.gaurav.avnc.SshTunnelScenario
 import com.gaurav.avnc.model.ServerProfile
 import com.trilead.ssh2.Connection
 import com.trilead.ssh2.LocalPortForwarder
-import org.apache.sshd.common.auth.UserAuthMethodFactory
+import org.apache.sshd.server.auth.AbstractUserAuthFactory
 import org.apache.sshd.common.util.buffer.Buffer
 import org.apache.sshd.server.auth.UserAuth
 import org.apache.sshd.server.session.ServerSession
@@ -36,7 +36,11 @@ import java.util.concurrent.CopyOnWriteArrayList
  * then carries the complete RFB handshake for a Freestyle-shaped, colon-containing login.
  */
 @RunWith(AndroidJUnit4::class)
-class NativeTokenTunnelTest : SshTunnelScenario() {
+class NativeTokenTunnelTest {
+    private val scenario = SshTunnelScenario()
+    private val sshServer = scenario.sshServer
+    private val vncSession = scenario.vncSession
+    private val profile get() = scenario.profile
     private val logins = CopyOnWriteArrayList<String>()
     private var acceptedToken = ""
     private val context = ApplicationProvider.getApplicationContext<Context>()
@@ -46,8 +50,7 @@ class NativeTokenTunnelTest : SshTunnelScenario() {
 
     @Before
     fun startFixtureServers() {
-        sshServer.userAuthFactories = listOf(object : UserAuthMethodFactory<ServerSession, UserAuth> {
-            override fun getName() = "none"
+        sshServer.userAuthFactories = listOf(object : AbstractUserAuthFactory("none") {
             override fun createUserAuth(session: ServerSession): UserAuth = object : UserAuth {
                 private var login = ""
 
@@ -75,7 +78,7 @@ class NativeTokenTunnelTest : SshTunnelScenario() {
     @Test
     fun tokenForwardedSocketCompletesRealRfbHandshake() {
         acceptedToken = "resolved-vm-id+root:synthetic-token"
-        setupAuthWithToken(acceptedToken)
+        scenario.setupAuthWithToken(acceptedToken)
         openTunnel()
         try {
             Socket().use { socket ->
@@ -109,7 +112,7 @@ class NativeTokenTunnelTest : SshTunnelScenario() {
     @Test
     fun rejectedTokenIsAuthenticationFailureNotTransportFailure() {
         acceptedToken = "vm-real-id+root:synthetic-token"
-        setupAuthWithToken("vm-real-id+root:expired-token")
+        scenario.setupAuthWithToken("vm-real-id+root:expired-token")
         val error = assertThrows(IOException::class.java) { openTunnel() }
         assertEquals("Token authentication was rejected by the SSH gateway", error.message)
         assertEquals(listOf("vm-real-id+root:expired-token"), logins)
@@ -118,7 +121,7 @@ class NativeTokenTunnelTest : SshTunnelScenario() {
     @Test
     fun fingerprintMismatchIsRejectedBeforeTokenAuthentication() {
         acceptedToken = "synthetic-token"
-        setupAuthWithToken(acceptedToken)
+        scenario.setupAuthWithToken(acceptedToken)
         profile.sshHostKeyFingerprint = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         assertThrows(IOException::class.java) { openTunnel() }
         assertTrue(logins.isEmpty())

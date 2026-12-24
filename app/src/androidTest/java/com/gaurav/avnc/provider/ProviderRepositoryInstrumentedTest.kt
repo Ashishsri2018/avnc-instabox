@@ -11,7 +11,6 @@ import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class ProviderRepositoryInstrumentedTest {
@@ -55,12 +54,13 @@ class ProviderRepositoryInstrumentedTest {
     @Test
     fun leaseClearRequiresTheOwningIdentity() = runBlocking {
         val store = ProviderFreestyleLeaseStore(context)
+        val marker = "synthetic-token"
         val newer = com.gaurav.avnc.provider.freestyle.FreestyleLeaseState(
-                "new-identity", "vm-id", "synthetic-token", Long.MAX_VALUE)
+                "new-identity", "vm-id", marker, Long.MAX_VALUE)
         store.save("fixture", newer)
-        val marker = File(context.getSharedPreferences("provider_credentials_v1", Context.MODE_PRIVATE).all.values
-                .map { it.toString() }.joinToString(""))
-        assertFalse(marker.contains("synthetic-token"))
+        val encryptedStore = context.getSharedPreferences("provider_credentials_v1", Context.MODE_PRIVATE).all.values
+                .map { it.toString() }.joinToString("")
+        assertFalse(encryptedStore.contains(marker))
         store.clear("fixture", "old-identity")
         assertEquals(newer, store.load("fixture"))
         store.clear("fixture", "new-identity")
