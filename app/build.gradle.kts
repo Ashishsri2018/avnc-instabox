@@ -14,11 +14,11 @@ android {
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = "com.gaurav.avnc"
+        applicationId = "com.gaurav.avnc.instabox"
         minSdk = 21
         targetSdk = 36
-        versionCode = 53
-        versionName = "3.3.1"
+        versionCode = 54
+        versionName = "3.3.2"
 
         javaCompileOptions {
             annotationProcessorOptions {

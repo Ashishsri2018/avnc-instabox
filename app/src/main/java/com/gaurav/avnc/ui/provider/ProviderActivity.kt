@@ -8,20 +8,16 @@ package com.gaurav.avnc.ui.provider
 import android.app.AlertDialog
 import android.os.Build
 import android.os.Bundle
-import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
-import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.Button
 import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -29,6 +25,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.gaurav.avnc.App
 import com.gaurav.avnc.R
 import com.gaurav.avnc.databinding.ActivityProviderBinding
+import com.gaurav.avnc.databinding.ActivityProviderEditorBinding
 import com.gaurav.avnc.databinding.ProviderListItemBinding
 import com.gaurav.avnc.provider.ProviderMachine
 import com.gaurav.avnc.provider.ProviderRegistry
@@ -40,11 +37,11 @@ import com.gaurav.avnc.provider.StoredProvider
 import com.gaurav.avnc.provider.instabox.ProviderHttpException
 import com.gaurav.avnc.provider.providerErrorMessage
 import com.gaurav.avnc.ui.vnc.createProviderVncIntent
-import com.google.android.material.appbar.MaterialToolbar
-import com.google.android.material.snackbar.Snackbar
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 
 /** Local settings are separate from AVNC's exportable, ordinary Room profiles. */
@@ -59,6 +56,7 @@ class ProviderActivity : AppCompatActivity() {
         enableEdgeToEdge()
         binding = ActivityProviderBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        binding.root.applySystemBarInsets()
         binding.toolbar.setNavigationIcon(R.drawable.ic_arrow_back)
         binding.toolbar.setNavigationOnClickListener { finish() }
         binding.toolbar.title = getString(R.string.provider_connections_title)
@@ -76,6 +74,7 @@ class ProviderActivity : AppCompatActivity() {
 
     private fun showRecords(records: List<StoredProvider>) {
         binding.empty.isVisible = records.isEmpty()
+        binding.connections.isVisible = records.isNotEmpty()
         (binding.connections.adapter as Adapter).replace(records)
     }
 
@@ -120,8 +119,11 @@ class ProviderActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val item = records[position]
             holder.binding.providerName.text = item.settings.label
-            holder.binding.providerSummary.text = "${connectorLabel(item.settings.connector)}\n" +
-                    item.settings.machineId.ifBlank { item.settings.sshHost }
+            holder.binding.providerSummary.text = listOf(
+                    connectorShortLabel(item.settings.connector),
+                    item.settings.machineId.ifBlank { item.settings.sshHost })
+                    .filter { it.isNotBlank() }
+                    .joinToString(" • ")
             holder.binding.connect.setOnClickListener { onConnect(item.settings.id) }
             holder.binding.edit.setOnClickListener { onEdit(item.settings.id) }
             holder.binding.edit.contentDescription = holder.itemView.context.getString(R.string.provider_edit)
@@ -136,28 +138,28 @@ class ProviderActivity : AppCompatActivity() {
  */
 class ProviderEditorActivity : AppCompatActivity() {
     private lateinit var repository: ProviderRepository
+    private lateinit var binding: ActivityProviderEditorBinding
     private var id: String? = null
-    private var secrets = ProviderSecrets()
-    private lateinit var fields: LinearLayout
-    private lateinit var connector: Spinner
-    private lateinit var auth: Spinner
-    private lateinit var discoverButton: Button
-    private lateinit var status: TextView
-    private lateinit var protocolNote: TextView
-    private lateinit var sshHeading: TextView
-    private lateinit var desktopHeading: TextView
-    private lateinit var desktopNote: TextView
     private val inputs = linkedMapOf<String, EditText>()
     private val connectors = listOf(ProviderRegistry.INSTABOX_COMPATIBLE, ProviderRegistry.FREESTYLE, ProviderRegistry.MANUAL)
     private val authModes = listOf(SshAuthMode.SSH_AUTH_TOKEN, SshAuthMode.PASSWORD, SshAuthMode.PRIVATE_KEY)
-    private var connectorListenerEnabled = false
+    private var selectedConnectorIndex = 0
+    private var selectedAuthIndex = 0
+    private var advancedExpanded = false
+    private var lastConnector = ""
+    private var populating = false
+    private var busy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!providerStorageSupported) return showUnsupportedStorage()
         repository = (application as App).providerRepository
+        enableEdgeToEdge()
+        binding = ActivityProviderEditorBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        binding.root.applySystemBarInsets()
         id = intent.getStringExtra(EXTRA_ID)
-        buildForm(repository.defaults(intent.getStringExtra(EXTRA_CONNECTOR) ?: ProviderRegistry.INSTABOX_COMPATIBLE))
+        setupForm(repository.defaults(intent.getStringExtra(EXTRA_CONNECTOR) ?: ProviderRegistry.INSTABOX_COMPATIBLE))
         if (id != null) lifecycleScope.launch {
             try {
                 val saved = repository.read(id ?: return@launch)
@@ -170,75 +172,72 @@ class ProviderEditorActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildForm(settings: ProviderSettings) {
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(MaterialToolbar(this).apply {
-            title = getString(if (this@ProviderEditorActivity.id == null) R.string.provider_new else R.string.provider_edit_title)
-            setNavigationIcon(R.drawable.ic_arrow_back)
-            setNavigationOnClickListener { finish() }
-        })
-        fields = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val padding = (resources.displayMetrics.density * 16).toInt()
-            setPadding(padding, padding, padding, padding)
-        }
-        root.addView(ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            addView(fields)
-        })
-        setContentView(root)
+    private fun setupForm(settings: ProviderSettings) {
+        binding.toolbar.title = getString(if (this@ProviderEditorActivity.id == null)
+            R.string.provider_new else R.string.provider_edit_title)
+        binding.toolbar.setNavigationIcon(R.drawable.ic_arrow_back)
+        binding.toolbar.setNavigationOnClickListener { finish() }
 
-        note(R.string.provider_intro)
-        field("label", R.string.provider_name, settings.label)
-        connector = choice(R.string.provider_connector, connectors.map { connectorLabel(it) }, connectors.indexOf(settings.connector))
-        field("apiBaseUrl", R.string.provider_api_url, settings.apiBaseUrl, InputType.TYPE_TEXT_VARIATION_URI)
-        field("apiKey", R.string.provider_api_key, "", secret = true)
-        field("machineId", R.string.provider_machine_id, settings.machineId)
-        discoverButton = button(R.string.provider_discover) { discover() }
-        protocolNote = note(R.string.provider_discover_help)
+        inputs["label"] = binding.connectionNameInput
+        inputs["apiBaseUrl"] = binding.apiBaseUrlInput
+        inputs["apiKey"] = binding.apiKeyInput
+        inputs["machineId"] = binding.machineIdInput
+        inputs["sshHost"] = binding.sshHostInput
+        inputs["sshPort"] = binding.sshPortInput
+        inputs["sshUsername"] = binding.sshUsernameInput
+        inputs["token"] = binding.tokenInput
+        inputs["sshPassword"] = binding.sshPasswordInput
+        inputs["privateKey"] = binding.privateKeyInput
+        inputs["vncPassword"] = binding.vncPasswordInput
+        inputs["hostKeyFingerprint"] = binding.hostKeyFingerprintInput
+        inputs["vncHost"] = binding.vncHostInput
+        inputs["vncPort"] = binding.vncPortInput
+        inputs["width"] = binding.widthInput
+        inputs["height"] = binding.heightInput
 
-        sshHeading = note(R.string.provider_ssh_gateway)
-        field("sshHost", R.string.provider_ssh_host, intent.getStringExtra(EXTRA_SSH_HOST) ?: settings.sshHost)
-        numericField("sshPort", R.string.provider_ssh_port, settings.sshPort)
-        auth = choice(R.string.provider_ssh_auth, authModes.map { mode ->
-            getString(when (mode) {
-                SshAuthMode.SSH_AUTH_TOKEN -> R.string.provider_auth_token
-                SshAuthMode.PASSWORD -> R.string.provider_auth_password
-                SshAuthMode.PRIVATE_KEY -> R.string.provider_auth_key
-            })
-        }, authModes.indexOf(settings.sshAuthMode))
-        field("sshUsername", R.string.provider_ssh_username, settings.sshUsername)
-        field("token", R.string.provider_ssh_token, "", secret = true)
-        field("sshPassword", R.string.provider_ssh_password, "", secret = true)
-        field("privateKey", R.string.provider_private_key, "", secret = true, multiline = true)
-        field("vncPassword", R.string.provider_vnc_password, "", secret = true)
-        field("hostKeyFingerprint", R.string.provider_host_key_fingerprint, settings.hostKeyFingerprint)
-        field("vncHost", R.string.provider_vnc_host, settings.vncHost)
-        numericField("vncPort", R.string.provider_vnc_port, settings.vncPort)
-        desktopHeading = note(R.string.provider_desktop)
-        desktopNote = note(R.string.provider_foreground_notice)
-        numericField("width", R.string.provider_width, settings.width)
-        numericField("height", R.string.provider_height, settings.height)
-        note(R.string.provider_foreground_notice)
-        fields.addView(button(R.string.provider_connect) { save(connect = true) })
-        fields.addView(button(R.string.provider_save) { save(connect = false) })
-        status = TextView(this).apply {
-            contentDescription = getString(R.string.provider_notification_channel)
-            isVisible = false
-            fields.addView(this)
+        binding.connectionNameInput.setText(settings.label)
+        binding.apiBaseUrlInput.setText(settings.apiBaseUrl)
+        binding.sshHostInput.setText(intent.getStringExtra(EXTRA_SSH_HOST) ?: settings.sshHost)
+        binding.sshPortInput.setText(settings.sshPort.toString())
+        binding.sshUsernameInput.setText(settings.sshUsername)
+        binding.hostKeyFingerprintInput.setText(settings.hostKeyFingerprint)
+        binding.vncHostInput.setText(settings.vncHost)
+        binding.vncPortInput.setText(settings.vncPort.toString())
+        binding.widthInput.setText(settings.width.toString())
+        binding.heightInput.setText(settings.height.toString())
+
+        binding.connectorInput.setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1,
+                connectors.map(::connectorLabel)))
+        selectedConnectorIndex = connectors.indexOf(settings.connector).coerceIn(connectors.indices)
+        binding.connectorInput.setText(connectorLabel(connectors[selectedConnectorIndex]), false)
+        binding.connectorInput.setOnItemClickListener { _, _, position, _ ->
+            selectedConnectorIndex = position
+            updateConnector()
         }
-        connectorListenerEnabled = true
-        connector.onItemSelectedListener = selected { updateConnector() }
-        auth.onItemSelectedListener = selected { updateVisibility() }
+
+        binding.authInput.setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1,
+                authModes.map(::authLabel)))
+        selectedAuthIndex = authModes.indexOf(settings.sshAuthMode).coerceIn(authModes.indices)
+        binding.authInput.setText(authLabel(authModes[selectedAuthIndex]), false)
+        binding.authInput.setOnItemClickListener { _, _, position, _ ->
+            selectedAuthIndex = position
+            updateVisibility()
+        }
+
+        binding.discoverButton.setOnClickListener { discover() }
+        binding.saveButton.setOnClickListener { save(connect = false) }
+        binding.connectButton.setOnClickListener { save(connect = true) }
+        binding.advancedHeader.setOnClickListener { setAdvancedExpanded(!advancedExpanded) }
+        setAdvancedExpanded(false)
         updateVisibility()
     }
 
     private fun populate(settings: ProviderSettings, savedSecrets: ProviderSecrets) {
-        connectorListenerEnabled = false
-        connector.setSelection(connectors.indexOf(settings.connector))
-        auth.setSelection(authModes.indexOf(settings.sshAuthMode))
-        connectorListenerEnabled = true
-        secrets = savedSecrets
+        populating = true
+        selectedConnectorIndex = connectors.indexOf(settings.connector).coerceIn(connectors.indices)
+        binding.connectorInput.setText(connectorLabel(connectors[selectedConnectorIndex]), false)
+        selectedAuthIndex = authModes.indexOf(settings.sshAuthMode).coerceIn(authModes.indices)
+        binding.authInput.setText(authLabel(authModes[selectedAuthIndex]), false)
         val values = mapOf(
                 "label" to settings.label, "apiBaseUrl" to settings.apiBaseUrl,
                 "apiKey" to savedSecrets.apiKey.orEmpty(), "machineId" to settings.machineId,
@@ -249,18 +248,24 @@ class ProviderEditorActivity : AppCompatActivity() {
                 "vncHost" to settings.vncHost, "vncPort" to settings.vncPort.toString(),
                 "width" to settings.width.toString(), "height" to settings.height.toString())
         values.forEach { (key, value) -> inputs[key]?.setText(value) }
+        populating = false
+        lastConnector = ""
         updateVisibility()
     }
 
     private fun updateConnector() {
-        if (!connectorListenerEnabled) return
-        // Instabox/Freestyle presets change only API defaults. Current credentials and all connector-specific
-        // SSH/VNC/auth values are retained, then filtered by visibility and authentication mode.
+        if (populating) return
         val choice = selectedConnector()
-        val default = repository.defaults(choice)
-        if (intent.getStringExtra(EXTRA_ID) == null) {
-            inputs["apiBaseUrl"]?.setText(default.apiBaseUrl)
-            if (choice == ProviderRegistry.FREESTYLE) inputs["sshHost"]?.setText(default.sshHost)
+        if (choice != lastConnector) {
+            val default = repository.defaults(choice)
+            if (lastConnector.isNotBlank()) inputs["machineId"]?.setText("")
+            if (id == null) {
+                inputs["apiBaseUrl"]?.setText(default.apiBaseUrl)
+                if (choice == ProviderRegistry.FREESTYLE) {
+                    inputs["sshHost"]?.setText(default.sshHost)
+                    if (text("sshUsername").isBlank()) inputs["sshUsername"]?.setText(default.sshUsername)
+                }
+            }
         }
         updateVisibility()
     }
@@ -269,28 +274,63 @@ class ProviderEditorActivity : AppCompatActivity() {
         val choice = selectedConnector()
         val manual = choice == ProviderRegistry.MANUAL
         val instabox = choice == ProviderRegistry.INSTABOX_COMPATIBLE
-        show(!manual, "apiBaseUrl", "apiKey", "machineId")
-        discoverButton.isVisible = !manual
-        protocolNote.setText(when (choice) {
+        if (manual && lastConnector != ProviderRegistry.MANUAL) setAdvancedExpanded(true)
+        lastConnector = choice
+
+        binding.apiCard.isVisible = !manual
+        binding.protocolNote.setText(when (choice) {
             ProviderRegistry.FREESTYLE -> R.string.provider_protocol_freestyle
             ProviderRegistry.INSTABOX_COMPATIBLE -> R.string.provider_protocol_instabox
             ProviderRegistry.MANUAL -> R.string.provider_protocol_manual
             else -> R.string.provider_protocol_instabox
         })
-        show(!instabox, "sshHost", "sshPort", "sshUsername")
-        sshHeading.isVisible = true
-        auth.isVisible = manual
+        if (instabox) {
+            binding.machineIdLayout.hint = getString(R.string.provider_machine_id_auto)
+            binding.machineIdLayout.helperText = getString(R.string.provider_machine_auto_help)
+            binding.discoverButton.setText(R.string.provider_discover_instabox)
+        } else if (!manual) {
+            binding.machineIdLayout.hint = getString(R.string.provider_machine_id_freestyle)
+            binding.machineIdLayout.helperText = getString(R.string.provider_freestyle_slug_required)
+            binding.discoverButton.setText(R.string.provider_discover_freestyle)
+        }
+
+        binding.sshSection.isVisible = !instabox
+        binding.sshHostLayout.isVisible = !instabox
+        binding.sshPortLayout.isVisible = !instabox
+        binding.authLayout.isVisible = manual
+        binding.sshUsernameLayout.isVisible = !instabox
         val mode = selectedAuth()
-        show(manual && mode == SshAuthMode.SSH_AUTH_TOKEN, "token")
-        show(manual && mode == SshAuthMode.PASSWORD, "sshPassword")
-        show(manual && mode == SshAuthMode.PRIVATE_KEY, "privateKey")
-        show(instabox, "width", "height")
-        desktopHeading.isVisible = instabox
-        desktopNote.setText(if (instabox) R.string.provider_desktop_auto else R.string.provider_desktop_user)
-        desktopNote.isVisible = !manual
+        binding.tokenLayout.isVisible = manual && mode == SshAuthMode.SSH_AUTH_TOKEN
+        binding.sshPasswordLayout.isVisible = manual && mode == SshAuthMode.PASSWORD
+        binding.privateKeyLayout.isVisible = manual && mode == SshAuthMode.PRIVATE_KEY
+        binding.desktopSizeRow.isVisible = instabox
+    }
+
+    private fun setAdvancedExpanded(expanded: Boolean) {
+        advancedExpanded = expanded
+        binding.advancedContent.isVisible = expanded
+        binding.advancedChevron.rotation = if (expanded) 180f else 0f
+        binding.advancedHeader.contentDescription = getString(
+                if (expanded) R.string.provider_hide_advanced else R.string.provider_show_advanced)
     }
 
     private fun save(connect: Boolean) = perform {
+        val initial = validatedSettings(requireMachineId = false)
+        if (initial.connector != ProviderRegistry.MANUAL && initial.machineId.isBlank()) {
+            if (initial.connector == ProviderRegistry.FREESTYLE) {
+                setError(getString(R.string.provider_freestyle_slug_required))
+                return@perform
+            }
+            setStatus(R.string.provider_discovering)
+            val machines = repository.discover(initial, currentSecrets())
+            if (machines.isEmpty()) {
+                setError(getString(R.string.provider_no_machines))
+                return@perform
+            }
+            val chosen = chooseMachine(machines) ?: return@perform
+            inputs["machineId"]?.setText(chosen)
+            setStatus(R.string.provider_machine_auto_selected)
+        }
         setStatus(R.string.provider_saving)
         val settings = validatedSettings()
         val savedId = repository.save(settings, currentSecrets())
@@ -305,39 +345,49 @@ class ProviderEditorActivity : AppCompatActivity() {
     }
 
     private fun discover() = perform {
+        val connector = selectedConnector()
+        if (connector == ProviderRegistry.MANUAL) {
+            setError(getString(R.string.provider_manual_no_discovery))
+            return@perform
+        }
+        val settings = validatedSettings(requireMachineId = false)
+        if (connector == ProviderRegistry.FREESTYLE && settings.machineId.isBlank()) {
+            setError(getString(R.string.provider_freestyle_slug_required))
+            return@perform
+        }
         setStatus(R.string.provider_discovering)
-        val settings = validatedSettings()
-        require(settings.connector != ProviderRegistry.MANUAL) { getString(R.string.provider_manual_no_discovery) }
-        if (settings.connector == ProviderRegistry.FREESTYLE)
-            require(settings.machineId.isNotBlank()) { getString(R.string.provider_freestyle_slug_required) }
         val machines = repository.discover(settings, currentSecrets())
         if (machines.isEmpty()) {
-            setStatus(R.string.provider_no_machines)
-            Snackbar.make(fields, R.string.provider_no_machines, Snackbar.LENGTH_LONG).show()
-        } else choiceMachine(machines)
+            setError(getString(R.string.provider_no_machines))
+            return@perform
+        }
+        val chosen = chooseMachine(machines) ?: return@perform
+        inputs["machineId"]?.setText(chosen)
+        setStatus(R.string.provider_machine_selected)
     }
 
-    private fun choiceMachine(machines: List<ProviderMachine>) {
-        if (machines.size == 1) {
-            inputs["machineId"]?.setText(machines.single().id)
-            setStatus(R.string.provider_machine_selected)
-            return
-        }
+    private suspend fun chooseMachine(machines: List<ProviderMachine>): String? {
+        if (machines.size == 1) return machines.single().id
+        val decision = CompletableDeferred<String?>()
         AlertDialog.Builder(this).setTitle(R.string.provider_select_machine)
                 .setItems(machines.map { "${it.label} (${it.state})" }.toTypedArray()) { _, i ->
-                    inputs["machineId"]?.setText(machines[i].id)
-                }.setNegativeButton(android.R.string.cancel, null).show()
-        setStatus(R.string.provider_machine_choice)
+                    decision.complete(machines[i].id)
+                }.setNegativeButton(android.R.string.cancel) { _, _ ->
+                    decision.complete(null)
+                }.setOnCancelListener {
+                    decision.complete(null)
+                }.show()
+        return decision.await()
     }
 
-    private fun validatedSettings(): ProviderSettings {
+    private fun validatedSettings(requireMachineId: Boolean = true): ProviderSettings {
         val result = ProviderSettings(id = id ?: "default", label = text("label"), connector = selectedConnector(),
                 apiBaseUrl = text("apiBaseUrl"), machineId = text("machineId"), sshHost = text("sshHost"),
                 sshPort = port("sshPort", R.string.provider_ssh_port_invalid), sshUsername = text("sshUsername"),
                 sshAuthMode = selectedAuth(), hostKeyFingerprint = text("hostKeyFingerprint"),
                 vncHost = text("vncHost"), vncPort = port("vncPort", R.string.provider_vnc_port_invalid),
                 width = number("width"), height = number("height"))
-        if (result.connector != ProviderRegistry.MANUAL)
+        if (requireMachineId && result.connector != ProviderRegistry.MANUAL)
             require(result.machineId.isNotBlank()) { getString(R.string.provider_machine_required) }
         require(result.connector == ProviderRegistry.INSTABOX_COMPATIBLE || result.sshHost.isNotBlank()) {
             getString(R.string.provider_ssh_host_required)
@@ -349,8 +399,13 @@ class ProviderEditorActivity : AppCompatActivity() {
     private fun currentSecrets() = ProviderSecrets(apiKey = secret("apiKey"), token = secret("token"),
             sshPassword = secret("sshPassword"), privateKey = secret("privateKey"), vncPassword = secret("vncPassword"))
 
-    private fun selectedConnector() = connectors[connector.selectedItemPosition.coerceIn(connectors.indices)]
-    private fun selectedAuth() = authModes[auth.selectedItemPosition.coerceIn(authModes.indices)]
+    private fun selectedConnector() = connectors[selectedConnectorIndex.coerceIn(connectors.indices)]
+    private fun selectedAuth() = authModes[selectedAuthIndex.coerceIn(authModes.indices)]
+    private fun authLabel(mode: SshAuthMode) = getString(when (mode) {
+        SshAuthMode.SSH_AUTH_TOKEN -> R.string.provider_auth_token
+        SshAuthMode.PASSWORD -> R.string.provider_auth_password
+        SshAuthMode.PRIVATE_KEY -> R.string.provider_auth_key
+    })
     private fun port(key: String, message: Int) = matchNumber(key).also { require(it in 1..65535) { getString(message) } }
     private fun number(key: String) = matchNumber(key).also { require(it in 256..8192) { getString(R.string.provider_desktop_size_invalid) } }
     private fun matchNumber(key: String) = text(key).toIntOrNull()
@@ -358,56 +413,44 @@ class ProviderEditorActivity : AppCompatActivity() {
 
     private fun text(key: String) = inputs[key]?.text?.toString().orEmpty().trim()
     private fun secret(key: String) = inputs[key]?.text?.toString().orEmpty().ifBlank { null }
-    private fun show(visible: Boolean, vararg keys: String) {
-        keys.forEach { key -> inputs[key]?.let { input -> (input.parent as? View)?.isVisible = visible } }
-    }
-
-    private fun field(key: String, hint: Int, initial: String, inputType: Int = InputType.TYPE_CLASS_TEXT,
-                      secret: Boolean = false, multiline: Boolean = false) {
-        val wrapper = TextInputLayout(this).apply {
-            setHint(hint)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        inputs[key] = TextInputEditText(wrapper.context).apply {
-            tag = key
-            id = View.generateViewId()
-            setText(initial)
-            contentDescription = getString(hint)
-            this.inputType = (if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else inputType) or
-                    if (secret) InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS else 0
-            if (multiline) setHorizontallyScrolling(false)
-            if (Build.VERSION.SDK_INT >= 26) importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-            wrapper.addView(this)
-        }
-        fields.addView(wrapper)
-    }
-
-    private fun numericField(key: String, hint: Int, value: Int) = field(key, hint, value.toString(), InputType.TYPE_CLASS_NUMBER)
-
-    private fun choice(hint: Int, labels: List<String>, selected: Int): Spinner = Spinner(this).apply {
-        contentDescription = getString(hint)
-        adapter = ArrayAdapter(this@ProviderEditorActivity, android.R.layout.simple_spinner_item,
-                labels).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-        setSelection(selected.coerceIn(0, (labels.size - 1).coerceAtLeast(0)))
-        fields.addView(this)
-    }
-
-    private fun button(label: Int, action: () -> Unit) = Button(this).apply {
-        setText(label)
-        setOnClickListener { action() }
-    }
-
-    private fun note(label: Int) = TextView(this).apply { setText(label) }.also(fields::addView)
 
     private fun perform(action: suspend () -> Unit) = lifecycleScope.launch {
-        try { action() }
-        catch (error: CancellationException) { throw error }
-        catch (error: ProviderHttpException) { setError(getString(R.string.provider_error, error.status)) }
-        catch (error: Exception) { setError(providerErrorMessage(error)) }
+        if (busy) return@launch
+        busy = true
+        setControlsEnabled(false)
+        try {
+            action()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: ProviderHttpException) {
+            setError(getString(R.string.provider_error, error.status))
+        } catch (error: Exception) {
+            setError(providerErrorMessage(error))
+        } finally {
+            busy = false
+            setControlsEnabled(true)
+        }
     }
 
-    private fun setStatus(message: Int) { status.setText(message); status.isVisible = true }
-    private fun setError(message: String) { status.text = message; status.isVisible = true }
+    private fun setControlsEnabled(enabled: Boolean) {
+        binding.saveButton.isEnabled = enabled
+        binding.connectButton.isEnabled = enabled
+        binding.discoverButton.isEnabled = enabled
+    }
+
+    private fun setStatus(message: Int) {
+        binding.statusText.setText(message)
+        binding.statusText.setTextColor(MaterialColors.getColor(binding.statusText,
+                com.google.android.material.R.attr.colorOnSurface))
+        binding.statusText.isVisible = true
+    }
+
+    private fun setError(message: String) {
+        binding.statusText.text = message
+        binding.statusText.setTextColor(MaterialColors.getColor(binding.statusText,
+                com.google.android.material.R.attr.colorError))
+        binding.statusText.isVisible = true
+    }
 
     companion object {
         const val EXTRA_ID = "id"
@@ -428,13 +471,25 @@ private fun AppCompatActivity.showUnsupportedStorage() {
             .setPositiveButton(android.R.string.ok) { _, _ -> finish() }.show()
 }
 
-private fun selected(callback: () -> Unit) = object : AdapterView.OnItemSelectedListener {
-    override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = callback()
-    override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+private fun View.applySystemBarInsets() {
+    ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
+        val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+        view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+        insets
+    }
+    ViewCompat.requestApplyInsets(this)
 }
 
 fun connectorLabel(connector: String) = when (connector) {
     ProviderRegistry.FREESTYLE -> "Freestyle API (identity + grant + token)"
     ProviderRegistry.MANUAL -> "Manual/custom SSH-VNC (no API calls)"
     else -> "Instabox-compatible API"
+}
+
+private fun connectorShortLabel(connector: String) = when (connector) {
+    ProviderRegistry.FREESTYLE -> "Freestyle"
+    ProviderRegistry.MANUAL -> "Manual SSH-VNC"
+    else -> "Instabox"
 }

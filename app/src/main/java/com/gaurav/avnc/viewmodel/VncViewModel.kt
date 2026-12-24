@@ -283,7 +283,7 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
             try {
                 val prepared = providerGateway.prepare(id, forceTokenRefresh)
                 withContext(Dispatchers.Main) {
-                    profile = prepared.toServerProfile()
+                    profile = prepared.toServerProfile().also(::applyProviderViewerSettings)
                     profileLive.value = profile
                     providerTunnelExpiryMs = prepared.expiryMs
                     providerCanRefreshToken = prepared.canRefreshToken
@@ -332,8 +332,35 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
      * Can be used to persist any changes made to [profile]
      */
     fun saveProfile() {
+        if (providerId != null)
+            persistProviderViewerSettings()
         if (profile.isSaved())
             launchMain { serverProfileDao.update(profile) }
+    }
+
+    private val providerViewerPrefs by lazy {
+        app.getSharedPreferences("provider_viewer_settings", android.content.Context.MODE_PRIVATE)
+    }
+
+    private fun applyProviderViewerSettings(target: ServerProfile) {
+        val id = providerId ?: return
+        val prefs = providerViewerPrefs
+        target.gestureStyle = prefs.getString("gesture_style_$id", target.gestureStyle) ?: target.gestureStyle
+        target.viewMode = prefs.getInt("view_mode_$id", target.viewMode)
+        target.zoom1 = prefs.getFloat("zoom1_$id", target.zoom1)
+        target.zoom2 = prefs.getFloat("zoom2_$id", target.zoom2)
+        target.fZoomLocked = prefs.getBoolean("zoom_locked_$id", target.fZoomLocked)
+    }
+
+    private fun persistProviderViewerSettings() {
+        val id = providerId ?: return
+        providerViewerPrefs.edit()
+                .putString("gesture_style_$id", profile.gestureStyle)
+                .putInt("view_mode_$id", profile.viewMode)
+                .putFloat("zoom1_$id", profile.zoom1)
+                .putFloat("zoom2_$id", profile.zoom2)
+                .putBoolean("zoom_locked_$id", profile.fZoomLocked)
+                .apply()
     }
 
     suspend fun getProfileById(id: Long) = serverProfileDao.getByID(id)
@@ -552,7 +579,7 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
                     providerGateway.prepare(id, forceTokenRefresh = true) else null
                 withContext(Dispatchers.Main) {
                     prepared?.let {
-                        profile = it.toServerProfile()
+                        profile = it.toServerProfile().also(::applyProviderViewerSettings)
                         profileLive.value = profile
                         providerTunnelExpiryMs = it.expiryMs
                         providerCanRefreshToken = it.canRefreshToken
