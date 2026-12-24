@@ -4,6 +4,89 @@
 
 <p align="center"> <b>AVNC</b> is a VNC client for Android. </p>
 
+<p align="center"> <b>AVNC Instabox</b> adds native cloud VM provisioning for Instabox-compatible and Freestyle APIs. </p>
+
+-------------------------------------------------------------------------------
+
+## AVNC Instabox
+
+This fork installs alongside original AVNC using the application ID
+`com.gaurav.avnc.instabox` (application label **AVNC Instabox**). It keeps
+AVNC's existing saved profiles, viewer, and native VNC client, and adds cloud
+SSH-VNC connection providers.
+
+### Download
+
+APKs are published on the
+[GitHub Releases page](https://github.com/Ashishsri2018/avnc-instabox/releases).
+
+### How it works
+
+1. Open **AVNC → Cloud / SSH connections → Add connection** and choose a
+   provider connector.
+2. Provider credentials are stored locally with Android Keystore-backed
+   encrypted preferences. They are never added to normal AVNC Room profiles,
+   exports, or QR codes.
+3. A foreground service keeps provider setup and the native SSH tunnel alive.
+4. Before connecting, the app resolves the machine, starts or resumes it when
+   needed, prepares the desktop, and obtains a short-lived SSH token over HTTPS.
+5. The token is used as the exact SSH `none` authentication login through
+   `sshlib`. No Termux, external SSH binary, shell, or `sudo` is used.
+6. The app opens a local port-forwarded SSH tunnel and connects the existing
+   native libvncclient engine to the VNC target inside the machine.
+7. Temporary provider identities/tokens are cached only when safe and revoked
+   on disconnect where supported. Viewer preferences such as touchpad gesture
+   style, view mode, zoom, and zoom lock are remembered per provider connection.
+
+Optional SSH host-key SHA-256 pinning is supported. If left empty, the host
+key returned by the provider token is used when available; otherwise AVNC's
+normal host-key confirmation flow applies.
+
+### Supported providers
+
+#### Instabox-compatible API
+
+The app talks to the Instabox REST API using `X-API-Key` authentication:
+
+- `GET /v1/machines` — discover machines; the editor can also auto-fetch the
+  machine ID when the field is left empty on Save/Connect.
+- `GET /v1/machines/{id}` — check machine state.
+- `POST /v1/machines/{id}/start` or `/resume` — bring a stopped/suspended
+  machine to `running`.
+- `GET /v1/operations/{id}?wait=25s` — wait for start/resume operations.
+- `POST /v1/machines/{id}/desktop` — check status, install the desktop if
+  needed, and start it at the configured resolution.
+- `POST /v1/machines/{id}/ssh-tokens` — create/cache an ordinary expiring SSH
+  token. The token is used directly with native SSH none-auth.
+
+The API base URL must be HTTPS, except for local development endpoints on
+`localhost`/`127.0.0.1`.
+
+#### Freestyle API v5
+
+Freestyle support uses the dedicated `Authorization: Bearer <api-key>` API:
+
+- `GET /v5/vms/{slug-or-id}` — resolve the VM and read its state.
+- `POST /v5/vms/{id}/start` — start a non-running VM.
+- `POST /v5/identities` — create a temporary identity.
+- `POST /v5/identities/{id}/permissions/vm` — grant the identity access to the
+  resolved VM ID.
+- `POST /v5/identities/{id}/tokens` — request a 15-minute token.
+- `DELETE /v5/identities/{id}` — best-effort identity revocation on disconnect
+  or token refresh.
+
+The SSH login is constructed as `vmId+username:token` using the resolved VM
+ID, not the user-entered slug. Freestyle does not provision the desktop; the VM
+must already have a VNC server running at the configured VNC host/port. The VM
+itself is never deleted by AVNC.
+
+#### Manual/custom SSH-VNC
+
+Manual mode makes no provider API calls. It accepts a custom SSH gateway host
+and port, token/password/private-key authentication, VNC target host/port, and
+optional VNC password. This is useful for any machine that is already reachable
+by SSH and already runs a VNC server.
+
 -------------------------------------------------------------------------------
 
 
