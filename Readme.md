@@ -92,6 +92,25 @@ and port, token/password/private-key authentication, VNC target host/port, and
 optional VNC password. This is useful for any machine that is already reachable
 by SSH and already runs a VNC server.
 
+### Known limitations
+
+- Disconnecting AVNC does **not** stop the remote machine. The Pause action uses
+  Instabox `/suspend` or Freestyle `/pause`; it keeps memory/processes and
+  stops compute billing for the paused time (storage still counts). There is no
+  Stop button in the app yet. An Instabox paused machine cannot be stopped
+  directly without resuming it or discarding memory; a Freestyle stopped VM is
+  powered off from inside the guest.
+- Paused/stopped machines are started or resumed automatically when connecting.
+- Freestyle does not provision a desktop: the VM must already have a VNC server
+  listening at the configured VNC host/port. Instabox desktop provisioning
+  accepts sizes in the documented range 800–2560 × 600–1600; smaller VNC
+  resolutions are possible only with a VNC server configured inside the VM
+  (Freestyle or Manual mode).
+- Provider connections are stored in encrypted provider storage and listed under
+  **Cloud / SSH connections**, not in normal AVNC Room profiles/exports.
+- Release APKs are currently signed with the Android debug certificate for
+  sideloading, not with a Play Store/release keystore.
+
 -------------------------------------------------------------------------------
 
 
