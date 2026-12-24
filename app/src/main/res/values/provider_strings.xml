@@ -51,6 +51,9 @@
     <string name="provider_vnc_host">VNC target host inside the machine</string>
     <string name="provider_vnc_port">VNC target port (normally 5901)</string>
     <string name="provider_vnc_password">VNC server password (optional)</string>
+    <string name="provider_vnc_quality">VNC quality</string>
+    <string name="provider_image_quality">Image quality</string>
+    <string name="provider_raw_encoding">Raw encoding (higher bandwidth)</string>
     <string name="provider_host_key_fingerprint">SSH host-key SHA256 pin (optional; otherwise explicit trust)</string>
     <string name="provider_desktop">Instabox desktop</string>
     <string name="provider_width">Desktop width</string>
@@ -78,7 +81,7 @@
     <string name="provider_ssh_port_invalid">Enter a valid SSH gateway port.</string>
     <string name="provider_vnc_host_required">A VNC target host inside the machine is required.</string>
     <string name="provider_vnc_port_invalid">Enter a valid VNC target port.</string>
-    <string name="provider_desktop_size_invalid">Enter a desktop size from 256 to 8192 pixels.</string>
+    <string name="provider_desktop_size_invalid">Width must be 800-2560 and height 600-1600.</string>
     <string name="provider_manual_no_discovery">Manual connections make no API calls.</string>
     <string name="provider_freestyle_slug_required">Enter a Freestyle VM ID or slug to resolve it.</string>
     <string name="provider_error">Provider HTTP %1$d</string>

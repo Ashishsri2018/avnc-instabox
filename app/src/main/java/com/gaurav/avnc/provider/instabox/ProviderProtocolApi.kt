@@ -31,11 +31,13 @@ object ProviderProtocolApi {
     suspend fun execute(name: String, url: URI, method: String, body: String?,
                         configure: (HttpURLConnection) -> Unit): String = withContext(Dispatchers.IO) {
         val request = url.toURL().openConnection() as HttpURLConnection
+        var fullyConsumed = false
         try {
             request.requestMethod = method
             request.connectTimeout = 15_000
             request.readTimeout = 45_000
             request.instanceFollowRedirects = false
+            request.useCaches = false
             request.setRequestProperty("Accept", "application/json")
             configure(request)
             if (body != null) {
@@ -45,6 +47,7 @@ object ProviderProtocolApi {
             }
             val status = request.responseCode
             val text = (if (status in 200..299) request.inputStream else request.errorStream)?.boundedText() ?: ""
+            fullyConsumed = true
             if (status !in 200..299) throw ProviderHttpException(status, name, text,
                     request.getHeaderField("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it >= 0 })
             text
@@ -52,7 +55,10 @@ object ProviderProtocolApi {
             throw error
         } catch (error: java.io.IOException) {
             throw InstaboxTransportException(error)
-        } finally { request.disconnect() }
+        } finally {
+            // Closing a fully consumed stream returns the socket to the keep-alive pool.
+            if (!fullyConsumed) request.disconnect()
+        }
     }
 
     fun <T> parseError(text: String, status: Int, decode: (String) -> T): T = try { decode(text) }

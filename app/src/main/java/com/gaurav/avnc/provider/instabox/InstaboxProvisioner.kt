@@ -37,7 +37,7 @@ data class ConnectionPolicy(
         val desktopDeadlineMs: Long = 300_000,
         val tokenExpiryMarginMs: Long = 300_000,
         val tokenTtlSeconds: Long = 86_400,
-        val pollIntervalMs: Long = 1_500,
+        val pollIntervalMs: Long = 750,
 ) {
     init {
         require(machineDeadlineMs > 0 && operationDeadlineMs > 0 && desktopDeadlineMs > 0)
@@ -70,18 +70,28 @@ class InstaboxProvisioner(
         val deadline = deadline(policy.machineDeadlineMs)
         var delayMs = policy.pollIntervalMs
         while (true) {
-            val machine = api.getMachine(apiKey, machineId)
+            val machine = retryingRead(deadline) { api.getMachine(apiKey, machineId) }
             when (machine.state) {
                 "running" -> return machine
                 "stopped", "suspended" -> {
+                    var completed: MachineOperation? = null
                     try {
                         val operation = if (machine.state == "stopped") api.startMachine(apiKey, machineId)
                         else api.resumeMachine(apiKey, machineId)
-                        awaitTerminalOperation(apiKey, operation)
+                        completed = awaitTerminalOperation(apiKey, operation)
                     } catch (e: InstaboxException) {
                         // Query the actual machine state instead of equating conflict with ready.
                         if (e.error.code != "operation_conflict") throw e
-                        e.error.operationId?.let { awaitTerminalOperation(apiKey, MachineOperation(it, machineId, "operation", "running")) }
+                        completed = e.error.operationId?.let {
+                            awaitTerminalOperation(apiKey, MachineOperation(it, machineId, "operation", "running"))
+                        }
+                    }
+                    completed?.machine?.takeIf { it.state == "running" }?.let { return it }
+                    if (completed != null) {
+                        // A succeeded start/resume means the machine is almost ready; confirm quickly.
+                        wait(FAST_CONFIRM_DELAY_MS, deadline, "Machine did not become ready")
+                        delayMs = policy.pollIntervalMs
+                        continue
                     }
                 }
                 !in TRANSITIONAL_STATES -> throw IOException("Machine cannot be started while it is ${machine.state}")
@@ -91,18 +101,20 @@ class InstaboxProvisioner(
         }
     }
 
-    private suspend fun awaitTerminalOperation(apiKey: String, initial: MachineOperation) {
-        if (initial.state == "succeeded") return
+    private suspend fun awaitTerminalOperation(apiKey: String, initial: MachineOperation): MachineOperation {
+        if (initial.state == "succeeded") return initial
         if (initial.state in FAILED_STATES) throw operationFailure(initial)
         val deadline = deadline(policy.operationDeadlineMs)
         var current = initial
         while (true) {
-            current = api.awaitOperation(apiKey, current.id)
+            if (clock() >= deadline)
+                throw SocketTimeoutException("Provider operation ${current.type} did not finish within the configured deadline")
+            // GET /v1/operations/{id}?wait=25s is a long poll: loop immediately on each returned change.
+            current = retryingRead(deadline) { api.awaitOperation(apiKey, current.id) }
             when {
-                current.state == "succeeded" -> return
+                current.state == "succeeded" -> return current
                 current.state in FAILED_STATES -> throw operationFailure(current)
             }
-            wait(policy.pollIntervalMs, deadline, "Provider operation ${current.type} did not finish")
         }
     }
 
@@ -116,7 +128,7 @@ class InstaboxProvisioner(
         val deadline = deadline(policy.desktopDeadlineMs)
         var delayMs = policy.pollIntervalMs
         while (true) {
-            val desktop = api.desktop(apiKey, options.machineId, "status")
+            val desktop = retryingRead(deadline) { api.desktop(apiKey, options.machineId, "status") }
             if (desktop.running) return
             if (desktop.failed) throw IOException(desktop.hint ?: "Desktop installation failed")
             when {
@@ -148,6 +160,28 @@ class InstaboxProvisioner(
         issued
     }
 
+    /** Safe retries only for read-only polling calls; state-changing requests are never blindly retried. */
+    private suspend fun <T> retryingRead(deadline: Long, action: suspend () -> T): T {
+        var attempt = 0
+        while (true) {
+            try {
+                return action()
+            } catch (error: InstaboxException) {
+                if (!isRetryable(error)) throw error
+                val retryAfterMs = error.error.retryAfterSeconds?.takeIf { it > 0 }?.times(1_000L)
+                val fallbackMs = (policy.pollIntervalMs * (1L shl attempt.coerceAtMost(3)))
+                        .coerceAtMost(MAX_RETRY_DELAY_MS)
+                attempt++
+                wait((retryAfterMs ?: fallbackMs).coerceAtLeast(MIN_RETRY_DELAY_MS), deadline,
+                        "Provider remained unavailable")
+            }
+        }
+    }
+
+    private fun isRetryable(error: InstaboxException) = error.error.retryable ||
+            error.status in TRANSIENT_HTTP_STATUSES ||
+            error.error.code in TRANSIENT_ERROR_CODES
+
     private fun deadline(duration: Long): Long {
         val now = clock()
         return if (now > Long.MAX_VALUE - duration) Long.MAX_VALUE else now + duration
@@ -162,7 +196,12 @@ class InstaboxProvisioner(
     private companion object {
         val TRANSITIONAL_STATES = setOf("creating", "starting", "stopping", "suspending", "resuming")
         val FAILED_STATES = setOf("failed", "cancelled", "canceled")
-        const val MAX_POLL_INTERVAL_MS = 10_000L
+        const val MAX_POLL_INTERVAL_MS = 4_000L
+        const val MAX_RETRY_DELAY_MS = 5_000L
+        const val MIN_RETRY_DELAY_MS = 100L
+        const val FAST_CONFIRM_DELAY_MS = 200L
+        val TRANSIENT_HTTP_STATUSES = setOf(429, 500, 502, 503, 504)
+        val TRANSIENT_ERROR_CODES = setOf("rate_limited", "quota_exceeded", "no_capacity", "host_unavailable")
     }
 }
 

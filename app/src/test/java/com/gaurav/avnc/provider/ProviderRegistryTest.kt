@@ -8,6 +8,7 @@ package com.gaurav.avnc.provider
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.test.assertFailsWith
 
@@ -24,6 +25,8 @@ class ProviderRegistryTest {
         assertEquals("10.0.0.2", prepared.vncHost)
         assertEquals(5901, prepared.vncPort)
         assertEquals("SHA256:manual-test-pin", prepared.hostKeyFingerprint)
+        assertEquals(5, prepared.imageQuality)
+        assertFalse(prepared.useRawEncoding)
         assertFalse(prepared.toString().contains("custom-user-token"))
     }
 
@@ -39,6 +42,17 @@ class ProviderRegistryTest {
         assertEquals("custom-user", password.username)
         assertEquals(SshAuthMode.PRIVATE_KEY, key.authMode)
         assertEquals("synthetic-private-key", key.privateKey)
+    }
+
+    @Test
+    fun vncQualitySettingsAreForwardedToPreparedTunnelAndProfile() : Unit = runBlocking {
+        val settings = manualSettings().copy(imageQuality = 2, useRawEncoding = true)
+        val prepared = registry().prepare(settings, ProviderSecrets(token = "custom-user-token"))
+        assertEquals(2, prepared.imageQuality)
+        assertTrue(prepared.useRawEncoding)
+        val profile = prepared.toServerProfile()
+        assertEquals(2, profile.imageQuality)
+        assertTrue(profile.useRawEncoding)
     }
 
     @Test

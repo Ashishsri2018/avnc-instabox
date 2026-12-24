@@ -121,6 +121,34 @@ class InstaboxProvisionerTest {
     }
 
     @Test
+    fun retryablePollingHonorsRetryAfterInsteadOfFailing() = runBlocking {
+        var now = 0L
+        val delays = mutableListOf<Long>()
+        val api = FakeApi().apply { machineFailures = 1 }
+        val provisioner = InstaboxProvisioner(api, FakeCache(validToken),
+                ConnectionPolicy(machineDeadlineMs = 10_000, pollIntervalMs = 250),
+                clock = { now }, waiter = { delays += it; now += it })
+        val machine = provisioner.prepareMachine("test-api-key", "machine-1")
+        assertEquals("running", machine.state)
+        assertEquals(listOf(2_000L), delays)
+        assertEquals(0, api.machineFailures)
+    }
+
+    @Test
+    fun completedStartOperationConfirmsMachineWithoutFullPollInterval() = runBlocking {
+        val delays = mutableListOf<Long>()
+        val api = FakeApi().apply {
+            machines += listOf(Machine("machine-1", "Box", "stopped"),
+                    Machine("machine-1", "Box", "running"))
+        }
+        val provisioner = InstaboxProvisioner(api, FakeCache(validToken),
+                clock = { 0L }, waiter = { delays += it })
+        val result = provisioner.prepareMachine("test-api-key", "machine-1")
+        assertEquals("running", result.state)
+        assertEquals(listOf(200L), delays)
+    }
+
+    @Test
     fun cancellationPropagates() : Unit = runBlocking {
         val provisioner = InstaboxProvisioner(FakeApi().apply {
             machine = Machine("machine-1", "Box", "starting")
@@ -162,6 +190,7 @@ private class FakeCache(var loaded: EmbeddedToken?) : TokenCache {
 
 private class FakeApi : ProviderApi {
     var machine = Machine("machine-1", "Box", "running")
+    var machineFailures = 0
     val machines = mutableListOf<Machine>()
     var machineReads = 0
     var operationReads = 0
@@ -183,7 +212,14 @@ private class FakeApi : ProviderApi {
     }
 
     override suspend fun listMachines(apiKey: String) = listOf(machine)
-    override suspend fun getMachine(apiKey: String, machineId: String) = nextMachine()
+    override suspend fun getMachine(apiKey: String, machineId: String): Machine {
+        if (machineFailures > 0) {
+            machineFailures--
+            throw InstaboxException(429, InstaboxError(code = "rate_limited", message = "Slow down",
+                    retryable = true, retryAfterSeconds = 2))
+        }
+        return nextMachine()
+    }
     override suspend fun startMachine(apiKey: String, machineId: String): MachineOperation {
         machinesStarted++
         if (machineReads > 0) machine = Machine(machineId, "Box", "starting")

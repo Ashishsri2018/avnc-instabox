@@ -20,7 +20,7 @@ class HttpProviderProtocolTest {
     private lateinit var server: HttpServer
     private lateinit var api: HttpProviderApi
     private val requests = mutableListOf<Request>()
-    private val mutationKeys = List(3) { UUID.randomUUID().toString() }
+    private val mutationKeys = List(2) { UUID.randomUUID().toString() }
     private var issuedKeyCount = 0
 
     data class Request(val method: String, val path: String, val body: String, val headers: Map<String, String>) {
@@ -76,9 +76,12 @@ class HttpProviderProtocolTest {
         assertNull(requests[0].header("Idempotency-Key"))
         assertNull(requests[2].header("Idempotency-Key"))
         assertNull(requests[5].header("Idempotency-Key"))
-        val mutations = requests.filter { it.method == "POST" && it.body != """{"action":"status"}""" }
-        assertEquals(3, issuedKeyCount)
-        assertEquals(listOf(mutationKeys[0], mutationKeys[1], mutationKeys[2]), mutations.map { it.header("Idempotency-Key") })
+        val mutations = requests.filter { it.method == "POST" &&
+                !it.path.endsWith("/ssh-tokens") && it.body != """{"action":"status"}""" }
+        assertEquals(2, issuedKeyCount)
+        assertEquals(listOf(mutationKeys[0], mutationKeys[1]), mutations.map { it.header("Idempotency-Key") })
+        // Instabox documents that creating an SSH token takes no Idempotency-Key.
+        assertNull(requests.single { it.path.endsWith("/ssh-tokens") }.header("Idempotency-Key"))
         assertEquals("", token.hostKeyFingerprint)
         assertFalse(token.toString().contains(token.token))
     }
@@ -89,6 +92,6 @@ class HttpProviderProtocolTest {
         assertTrue(request.body.contains("\"ttlSeconds\":86400"))
         assertFalse(request.body.contains("background"))
         assertFalse(request.body.contains("noExpiry"))
-        assertEquals(mutationKeys.first(), request.header("Idempotency-Key"))
+        assertNull(request.header("Idempotency-Key"))
     }
 }

@@ -37,6 +37,8 @@ data class ProviderSettings(
         val vncPort: Int = 5901,
         val width: Int = 1280,
         val height: Int = 800,
+        val imageQuality: Int = 5,
+        val useRawEncoding: Boolean = false,
 )
 
 @kotlinx.serialization.Serializable
@@ -88,12 +90,15 @@ class PreparedTunnel(
         val canRefreshToken: Boolean = false,
         /** Forwarded to the gateway so remote temporary identities can be revoked on disconnect. */
         val lease: ProviderLease? = null,
+        val imageQuality: Int = 5,
+        val useRawEncoding: Boolean = false,
 ) {
     init {
         require(sshHost.isNotBlank()) { "SSH gateway host is required" }
         require(sshPort in 1..65535) { "SSH port must be between 1 and 65535" }
         require(vncHost.isNotBlank()) { "VNC target host is required" }
         require(vncPort in 1..65535) { "VNC port must be between 1 and 65535" }
+        require(imageQuality in 0..9) { "VNC image quality must be between 0 and 9" }
         if (authMode == SshAuthMode.PRIVATE_KEY) require(privateKey.isNotBlank()) { "A private key is required" }
     }
 
@@ -156,7 +161,8 @@ class CompatibleRestProvider(private val apiFactory: (URI) -> ProviderApi, priva
                     authMode = SshAuthMode.SSH_AUTH_TOKEN, username = token.token, password = "", privateKey = "",
                     hostKeyFingerprint = settings.hostKeyFingerprint.ifBlank { token.hostKeyFingerprint },
                     vncHost = settings.vncHost, vncPort = settings.vncPort, vncPassword = secrets.vncPassword.orEmpty(),
-                    expiryMs = token.expiryMs(), canRefreshToken = true)
+                    expiryMs = token.expiryMs(), canRefreshToken = true,
+                    imageQuality = settings.imageQuality, useRawEncoding = settings.useRawEncoding)
         }
     }
 
@@ -185,7 +191,8 @@ class ManualSshVncProvider : ConnectionProvider {
             password = if (settings.sshAuthMode == SshAuthMode.PASSWORD) secrets.sshPassword.orEmpty() else "",
             privateKey = if (settings.sshAuthMode == SshAuthMode.PRIVATE_KEY) secrets.privateKey.orEmpty() else "",
             hostKeyFingerprint = settings.hostKeyFingerprint, vncHost = settings.vncHost, vncPort = settings.vncPort,
-            vncPassword = secrets.vncPassword.orEmpty())
+            vncPassword = secrets.vncPassword.orEmpty(),
+            imageQuality = settings.imageQuality, useRawEncoding = settings.useRawEncoding)
 }
 
 fun ProviderSettings.endpoint(): URI = URI.create(apiBaseUrl)
@@ -202,7 +209,8 @@ fun PreparedTunnel.toServerProfile() = ServerProfile(
             SshAuthMode.PASSWORD -> ServerProfile.SSH_AUTH_PASSWORD
             SshAuthMode.PRIVATE_KEY -> ServerProfile.SSH_AUTH_KEY
         },
-        sshPassword = password, sshPrivateKey = privateKey).apply {
+        sshPassword = password, sshPrivateKey = privateKey,
+        imageQuality = imageQuality, useRawEncoding = useRawEncoding).apply {
     if (authMode == SshAuthMode.SSH_AUTH_TOKEN) sshRuntimeToken = this@toServerProfile.username
     password = vncPassword
     sshHostKeyFingerprint = hostKeyFingerprint

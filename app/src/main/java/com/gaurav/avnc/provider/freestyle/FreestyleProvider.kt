@@ -23,6 +23,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -30,10 +31,12 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
+private val TRANSIENT_HTTP_STATUSES = setOf(429, 500, 502, 503, 504)
+
 /** Explicit Freestyle v5 identity lifecycle. Never fall back to an Instabox endpoint for this protocol. */
 interface FreestyleApi {
     suspend fun getVm(key: String, idOrSlug: String): FreestyleVm
-    suspend fun startVm(key: String, id: String)
+    suspend fun startVm(key: String, id: String): FreestyleVm
     suspend fun createIdentity(key: String): String
     suspend fun grantVm(key: String, identityId: String, vmId: String)
     suspend fun issueToken(key: String, identityId: String, expiresAt: String): String
@@ -152,22 +155,73 @@ class FreestyleProvider(
             expiryMs = expiry,
             canRefreshToken = true,
             lease = lease,
+            imageQuality = settings.imageQuality,
+            useRawEncoding = settings.useRawEncoding,
     )
 
     private suspend fun awaitRunning(api: FreestyleApi, key: String, machineId: String): FreestyleVm {
         val deadline = clock() + vmDeadlineMs
-        var machine = api.getVm(key, machineId)
-        if (machine.state != "running") {
-            api.startVm(key, machine.id)
-            // Fix the grant/login identity to the returned VM ID, even when lookup used a slug.
-            machine = api.getVm(key, machine.id)
-        }
+        var delayMs = START_POLL_INTERVAL_MS
+        // The GET also resolves a slug to the VM ID used for grant and SSH login.
+        var machine = retryingRead(deadline) { api.getVm(key, machineId) }
         while (true) {
-            if (machine.state == "running") return machine
-            if (clock() >= deadline) throw java.net.SocketTimeoutException("Freestyle VM did not become running")
-            waiter(2_000L)
-            machine = api.getVm(key, machine.id)
+            when (machine.state) {
+                "running" -> return machine
+                "stopped", "paused" -> {
+                    machine = startWithRetry(api, key, machine.id, deadline)
+                    if (machine.state == "running") return machine
+                }
+                "starting", "pausing" -> { /* Wait for the transitional state to settle. */ }
+                else -> throw IOException("Freestyle VM cannot be started while it is ${machine.state}")
+            }
+            waitFor(delayMs, deadline, "Freestyle VM did not become running")
+            delayMs = (delayMs * 2).coerceAtMost(MAX_START_POLL_INTERVAL_MS)
+            machine = retryingRead(deadline) { api.getVm(key, machine.id) }
         }
+    }
+
+    private suspend fun startWithRetry(api: FreestyleApi, key: String, vmId: String, deadline: Long): FreestyleVm {
+        var attempt = 0
+        while (true) {
+            try {
+                return api.startVm(key, vmId)
+            } catch (error: com.gaurav.avnc.provider.instabox.InstaboxException) {
+                if (!isRetryable(error)) throw error
+                val retryAfterMs = error.error.retryAfterSeconds?.takeIf { it > 0 }?.times(1_000L)
+                val fallbackMs = (START_POLL_INTERVAL_MS * (1L shl attempt.coerceAtMost(3)))
+                        .coerceAtMost(MAX_START_POLL_INTERVAL_MS)
+                attempt++
+                waitFor((retryAfterMs ?: fallbackMs).coerceAtLeast(MIN_RETRY_DELAY_MS), deadline,
+                        "Freestyle VM could not be started")
+            }
+        }
+    }
+
+    private suspend fun <T> retryingRead(deadline: Long, action: suspend () -> T): T {
+        var attempt = 0
+        while (true) {
+            try {
+                return action()
+            } catch (error: com.gaurav.avnc.provider.instabox.InstaboxException) {
+                if (!isRetryable(error)) throw error
+                val retryAfterMs = error.error.retryAfterSeconds?.takeIf { it > 0 }?.times(1_000L)
+                val fallbackMs = (START_POLL_INTERVAL_MS * (1L shl attempt.coerceAtMost(3)))
+                        .coerceAtMost(MAX_START_POLL_INTERVAL_MS)
+                attempt++
+                waitFor((retryAfterMs ?: fallbackMs).coerceAtLeast(MIN_RETRY_DELAY_MS), deadline,
+                        "Freestyle VM remained unavailable")
+            }
+        }
+    }
+
+    private fun isRetryable(error: com.gaurav.avnc.provider.instabox.InstaboxException) = error.error.retryable ||
+            error.status in TRANSIENT_HTTP_STATUSES
+
+    private suspend fun waitFor(durationMs: Long, deadline: Long, message: String) {
+        val now = clock()
+        if (now >= deadline) throw java.net.SocketTimeoutException(message)
+        waiter(durationMs.coerceAtMost((deadline - now).coerceAtLeast(1L)))
+        if (clock() >= deadline) throw java.net.SocketTimeoutException(message)
     }
 
     private fun api(settings: ProviderSettings) = factory(settings.endpoint())
@@ -176,6 +230,9 @@ class FreestyleProvider(
     companion object {
         const val TOKEN_TTL_MS = 15 * 60_000L
         private const val REUSE_MARGIN_MS = 30_000L
+        private const val START_POLL_INTERVAL_MS = 500L
+        private const val MAX_START_POLL_INTERVAL_MS = 2_000L
+        private const val MIN_RETRY_DELAY_MS = 100L
         fun rfc3339(timeMs: Long): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }.format(Date(timeMs))
@@ -189,9 +246,8 @@ class HttpFreestyleApi(endpoint: URI) : FreestyleApi {
     override suspend fun getVm(key: String, idOrSlug: String): FreestyleVm =
             request(key, "GET", "/v5/vms/${escape(idOrSlug)}").let { json.decodeFromString(it) }
 
-    override suspend fun startVm(key: String, id: String) {
-        request(key, "POST", "/v5/vms/${escape(id)}/start").let { /* Response body is provider-defined; poll the VM state. */ }
-    }
+    override suspend fun startVm(key: String, id: String): FreestyleVm =
+            request(key, "POST", "/v5/vms/${escape(id)}/start").let { json.decodeFromString(it) }
 
     override suspend fun createIdentity(key: String): String =
             request(key, "POST", "/v5/identities", "{}").let { json.decodeFromString<IdentityResponse>(it).id }
@@ -218,8 +274,11 @@ class HttpFreestyleApi(endpoint: URI) : FreestyleApi {
             }
         } catch (error: ProviderHttpException) {
             val body = error.from { json.decodeFromString<FreestyleErrorBody>(it) }
-            throw com.gaurav.avnc.provider.instabox.InstaboxException(error.status,
-                    com.gaurav.avnc.provider.instabox.InstaboxError(code = "freestyle_error", message = body.message ?: body.error ?: "Freestyle rejected request"))
+            throw com.gaurav.avnc.provider.instabox.InstaboxException(error.status, com.gaurav.avnc.provider.instabox.InstaboxError(
+                    code = "freestyle_error",
+                    message = body.message ?: body.error ?: "Freestyle rejected request",
+                    retryable = error.status in TRANSIENT_HTTP_STATUSES,
+                    retryAfterSeconds = error.retryAfterSeconds))
         }
     }
 

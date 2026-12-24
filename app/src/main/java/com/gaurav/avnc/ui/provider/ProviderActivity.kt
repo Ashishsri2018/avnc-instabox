@@ -12,6 +12,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
@@ -205,6 +206,9 @@ class ProviderEditorActivity : AppCompatActivity() {
         binding.vncPortInput.setText(settings.vncPort.toString())
         binding.widthInput.setText(settings.width.toString())
         binding.heightInput.setText(settings.height.toString())
+        binding.imageQualitySeek.progress = settings.imageQuality.coerceIn(0, 9)
+        binding.rawEncodingCheck.isChecked = settings.useRawEncoding
+        updateQualityControls()
 
         binding.connectorInput.setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1,
                 connectors.map(::connectorLabel)))
@@ -224,6 +228,12 @@ class ProviderEditorActivity : AppCompatActivity() {
             updateVisibility()
         }
 
+        binding.imageQualitySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) = updateQualityControls()
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+            override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+        })
+        binding.rawEncodingCheck.setOnCheckedChangeListener { _, _ -> updateQualityControls() }
         binding.discoverButton.setOnClickListener { discover() }
         binding.saveButton.setOnClickListener { save(connect = false) }
         binding.connectButton.setOnClickListener { save(connect = true) }
@@ -248,6 +258,9 @@ class ProviderEditorActivity : AppCompatActivity() {
                 "vncHost" to settings.vncHost, "vncPort" to settings.vncPort.toString(),
                 "width" to settings.width.toString(), "height" to settings.height.toString())
         values.forEach { (key, value) -> inputs[key]?.setText(value) }
+        binding.imageQualitySeek.progress = settings.imageQuality.coerceIn(0, 9)
+        binding.rawEncodingCheck.isChecked = settings.useRawEncoding
+        updateQualityControls()
         populating = false
         lastConnector = ""
         updateVisibility()
@@ -386,7 +399,9 @@ class ProviderEditorActivity : AppCompatActivity() {
                 sshPort = port("sshPort", R.string.provider_ssh_port_invalid), sshUsername = text("sshUsername"),
                 sshAuthMode = selectedAuth(), hostKeyFingerprint = text("hostKeyFingerprint"),
                 vncHost = text("vncHost"), vncPort = port("vncPort", R.string.provider_vnc_port_invalid),
-                width = number("width"), height = number("height"))
+                width = dimension("width", 800..2560), height = dimension("height", 600..1600),
+                imageQuality = binding.imageQualitySeek.progress,
+                useRawEncoding = binding.rawEncodingCheck.isChecked)
         if (requireMachineId && result.connector != ProviderRegistry.MANUAL)
             require(result.machineId.isNotBlank()) { getString(R.string.provider_machine_required) }
         require(result.connector == ProviderRegistry.INSTABOX_COMPATIBLE || result.sshHost.isNotBlank()) {
@@ -407,9 +422,16 @@ class ProviderEditorActivity : AppCompatActivity() {
         SshAuthMode.PRIVATE_KEY -> R.string.provider_auth_key
     })
     private fun port(key: String, message: Int) = matchNumber(key).also { require(it in 1..65535) { getString(message) } }
-    private fun number(key: String) = matchNumber(key).also { require(it in 256..8192) { getString(R.string.provider_desktop_size_invalid) } }
+    private fun dimension(key: String, range: IntRange) = matchNumber(key).also {
+        require(it in range) { getString(R.string.provider_desktop_size_invalid) }
+    }
     private fun matchNumber(key: String) = text(key).toIntOrNull()
             ?: throw IllegalArgumentException(getString(R.string.provider_invalid_number))
+
+    private fun updateQualityControls() {
+        binding.imageQualityValue.text = binding.imageQualitySeek.progress.toString()
+        binding.imageQualitySeek.isEnabled = !binding.rawEncodingCheck.isChecked
+    }
 
     private fun text(key: String) = inputs[key]?.text?.toString().orEmpty().trim()
     private fun secret(key: String) = inputs[key]?.text?.toString().orEmpty().ifBlank { null }

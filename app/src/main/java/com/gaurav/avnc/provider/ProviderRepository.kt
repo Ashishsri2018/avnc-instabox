@@ -105,7 +105,8 @@ class ProviderRepository(
         require(settings.vncHost.isNotBlank() && settings.vncPort in 1..65535) { "Invalid VNC target" }
         require(settings.sshHost.isNotBlank() || settings.connector == ProviderRegistry.INSTABOX_COMPATIBLE) { "SSH gateway required" }
         require(settings.sshPort in 1..65535) { "Invalid SSH port" }
-        require(settings.width in 256..8192 && settings.height in 256..8192) { "Desktop size out of range" }
+        require(settings.width in 800..2560 && settings.height in 600..1600) { "Desktop size out of range" }
+        require(settings.imageQuality in 0..9) { "VNC image quality must be between 0 and 9" }
         if (settings.connector == ProviderRegistry.FREESTYLE) require(settings.machineId.isNotBlank()) {
             "Freestyle requires a VM slug or ID"
         }

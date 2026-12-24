@@ -38,7 +38,8 @@ class FreestyleHttpProtocolTest {
             val response = when {
                 exchange.requestMethod == "GET" && path == "/v5/vms/dev-slug" ->
                     """{"id":"vm-identified-by-server","state":"stopped"}"""
-                exchange.requestMethod == "POST" && path == "/v5/vms/vm-identified-by-server/start" -> "{}"
+                exchange.requestMethod == "POST" && path == "/v5/vms/vm-identified-by-server/start" ->
+                    """{"id":"vm-identified-by-server","state":"running"}"""
                 exchange.requestMethod == "GET" && path == "/v5/vms/vm-identified-by-server" ->
                     """{"id":"vm-identified-by-server","state":"running"}"""
                 exchange.requestMethod == "POST" && path == "/v5/identities" ->

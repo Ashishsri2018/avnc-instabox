@@ -37,6 +37,11 @@ APKs are published on the
 7. Temporary provider identities/tokens are cached only when safe and revoked
    on disconnect where supported. Viewer preferences such as touchpad gesture
    style, view mode, zoom, and zoom lock are remembered per provider connection.
+8. Advanced settings expose the VNC desktop size (Instabox: 800-2560 × 600-1600),
+   image quality (0-9), raw-encoding mode, optional VNC password, and SSH
+   host-key pin. Provider API traffic reuses HTTP keep-alive connections and
+   polling respects long-poll operation updates and retryable `Retry-After`
+   responses.
 
 Optional SSH host-key SHA-256 pinning is supported. If left empty, the host
 key returned by the provider token is used when available; otherwise AVNC's

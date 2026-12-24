@@ -56,6 +56,16 @@ class FreestyleProviderTest {
         assertEquals("vm-real-id+root:fixture-token", prepared.username)
     }
     @Test
+    fun startingVmIsPolledWithoutCallingStartAgain() = runBlocking {
+        val api = FakeFreestyleApi().apply { vm = FreestyleVm("vm-real-id", "starting") }
+        val provider = FreestyleProvider({ api }, clock = { 0 }, waiter = { api.vm = api.vm.copy(state = "running") })
+        val prepared = provider.prepare(ProviderSettings(sshHost = "beta-ssh.freestyle.sh",
+                machineId = "vm-real-id"), ProviderSecrets(apiKey = "fixture-key"))
+        assertEquals("vm-real-id+root:fixture-token", prepared.username)
+        assertTrue(api.calls.none { it.startsWith("start:") })
+    }
+
+    @Test
     fun persistedLeaseIsReusedAcrossProviderRecreationAndRevokedOnDisconnect() = runBlocking {
         val api = FakeFreestyleApi().apply { vm = FreestyleVm("vm-real-id", "running") }
         val store = MemoryFreestyleLeaseStore()
@@ -127,7 +137,7 @@ class FreestyleProviderTest {
 }
 
 class FakeFreestyleApi : FreestyleApi {
-    var vm = FreestyleVm("vm-real-id", "starting")
+    var vm = FreestyleVm("vm-real-id", "stopped")
     var failGrant = false
     val calls = mutableListOf<String>()
     val issuedTokens = mutableListOf<String>()
@@ -138,7 +148,9 @@ class FakeFreestyleApi : FreestyleApi {
         if (idOrSlug == "my-slug") calls += "vm:$idOrSlug"
         return vm.copy(id = "vm-real-id")
     }
-    override suspend fun startVm(key: String, id: String) { calls += "start:$id"; running = true; vm = vm.copy(state = "running") }
+    override suspend fun startVm(key: String, id: String): FreestyleVm {
+        calls += "start:$id"; running = true; vm = vm.copy(id = id, state = "running"); return vm
+    }
     override suspend fun createIdentity(key: String): String { calls += "identity"; return "identity-${++createdIdentities}" }
     override suspend fun grantVm(key: String, identityId: String, vmId: String) {
         if (failGrant) throw IllegalStateException("fixture grant failure")

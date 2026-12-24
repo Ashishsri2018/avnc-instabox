@@ -47,7 +47,7 @@ class HttpProviderApi(baseUri: URI,
                     if (action == "status") null else idempotencyKey())
     override suspend fun createOrdinaryToken(apiKey: String, machineId: String, ttlSeconds: Long): EmbeddedToken =
             request("POST", "${machinePath(machineId)}/ssh-tokens", apiKey,
-                    json.encodeToString(CreateTokenRequest(ttlSeconds, "avnc-android")), idempotencyKey())
+                    json.encodeToString(CreateTokenRequest(ttlSeconds, "avnc-android")), null)
 
     private suspend inline fun <reified T> request(method: String, path: String, apiKey: String,
                                                     body: String? = null, idempotency: String? = null): T {

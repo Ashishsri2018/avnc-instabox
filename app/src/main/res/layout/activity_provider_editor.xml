@@ -388,6 +388,49 @@
                                     android:singleLine="true" />
                             </com.google.android.material.textfield.TextInputLayout>
 
+                            <TextView
+                                android:id="@+id/qualitySection"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="16dp"
+                                android:text="@string/provider_vnc_quality"
+                                android:textAppearance="?attr/textAppearanceSubtitle1" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:labelFor="@id/imageQualitySeek"
+                                    android:text="@string/provider_image_quality" />
+
+                                <SeekBar
+                                    android:id="@+id/imageQualitySeek"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:max="9" />
+
+                                <TextView
+                                    android:id="@+id/imageQualityValue"
+                                    android:layout_width="24dp"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="end"
+                                    android:text="5" />
+                            </LinearLayout>
+
+                            <com.google.android.material.checkbox.MaterialCheckBox
+                                android:id="@+id/rawEncodingCheck"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="@string/provider_raw_encoding" />
+
                             <com.google.android.material.textfield.TextInputLayout
                                 android:id="@+id/hostKeyFingerprintLayout"
                                 style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
