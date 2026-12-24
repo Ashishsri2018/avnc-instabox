@@ -289,6 +289,7 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
                     providerCanRefreshToken = prepared.canRefreshToken
                     providerSessionPrepared = true
                     providerPreparationInProgress = false
+                    state.value = State.Created
                     initConnection(profile)
                 }
             } catch (error: Throwable) {
@@ -608,10 +609,14 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
 
         override fun onConnectionError(error: Throwable) {
             if (providerId != null) {
-                providerNeedsTokenRefresh = providerCanRefreshToken && isTokenAuthenticationFailure(error)
-                val message = if (providerNeedsTokenRefresh)
-                    "The SSH token was rejected. Check the machine and provider API key before refreshing it."
-                else providerErrorMessage(error)
+                val tokenRejected = isTokenAuthenticationFailure(error)
+                providerNeedsTokenRefresh = tokenRejected
+                val message = when {
+                    tokenRejected && providerCanRefreshToken ->
+                        "The SSH token was rejected. Check the machine and provider API key before refreshing it."
+                    tokenRejected -> "The SSH token was rejected. Check the saved token and try again."
+                    else -> providerErrorMessage(error)
+                }
                 disconnectReason.postValue(message)
                 return
             }

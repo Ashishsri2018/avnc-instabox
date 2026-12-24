@@ -59,6 +59,7 @@ class ProviderActivity : AppCompatActivity() {
         enableEdgeToEdge()
         binding = ActivityProviderBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        binding.toolbar.setNavigationIcon(R.drawable.ic_arrow_back)
         binding.toolbar.setNavigationOnClickListener { finish() }
         binding.toolbar.title = getString(R.string.provider_connections_title)
         binding.connections.layoutManager = LinearLayoutManager(this)
@@ -172,7 +173,8 @@ class ProviderEditorActivity : AppCompatActivity() {
     private fun buildForm(settings: ProviderSettings) {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(MaterialToolbar(this).apply {
-            title = getString(if (id == null) R.string.provider_new else R.string.provider_edit_title)
+            title = getString(if (this@ProviderEditorActivity.id == null) R.string.provider_new else R.string.provider_edit_title)
+            setNavigationIcon(R.drawable.ic_arrow_back)
             setNavigationOnClickListener { finish() }
         })
         fields = LinearLayout(this).apply {
@@ -195,11 +197,6 @@ class ProviderEditorActivity : AppCompatActivity() {
         discoverButton = button(R.string.provider_discover) { discover() }
         protocolNote = note(R.string.provider_discover_help)
 
-        if (intent.getStringExtra(EXTRA_CONNECTOR) == ProviderRegistry.FREESTYLE) {
-            inputs["apiBaseUrl"]?.setText(settings.apiBaseUrl)
-            inputs["sshHost"]?.setText(intent.getStringExtra(EXTRA_SSH_HOST) ?: settings.sshHost)
-            connector.setSelection(connectors.indexOf(ProviderRegistry.FREESTYLE))
-        }
         sshHeading = note(R.string.provider_ssh_gateway)
         field("sshHost", R.string.provider_ssh_host, intent.getStringExtra(EXTRA_SSH_HOST) ?: settings.sshHost)
         numericField("sshPort", R.string.provider_ssh_port, settings.sshPort)
@@ -282,7 +279,7 @@ class ProviderEditorActivity : AppCompatActivity() {
         })
         show(!instabox, "sshHost", "sshPort", "sshUsername")
         sshHeading.isVisible = true
-        (auth.parent as? View)?.isVisible = manual
+        auth.isVisible = manual
         val mode = selectedAuth()
         show(manual && mode == SshAuthMode.SSH_AUTH_TOKEN, "token")
         show(manual && mode == SshAuthMode.PASSWORD, "sshPassword")
