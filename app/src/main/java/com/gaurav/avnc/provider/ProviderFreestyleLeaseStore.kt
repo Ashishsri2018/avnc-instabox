@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+package com.gaurav.avnc.provider
+
+import android.content.Context
+import com.gaurav.avnc.provider.freestyle.FreestyleLeaseState
+import com.gaurav.avnc.provider.freestyle.FreestyleLeaseStore
+import kotlinx.serialization.json.Json
+
+/**
+ * Encrypted, account-scoped leases retained across recreation and process restarts.
+ * Only the encrypted provider preferences backend stores the identity and its token.
+ */
+class ProviderFreestyleLeaseStore(context: Context) : FreestyleLeaseStore {
+    private val store by lazy { ProviderRepository.createStore(context.applicationContext) }
+    private val json = Json { ignoreUnknownKeys = true }
+
+    override suspend fun load(cacheScope: String): FreestyleLeaseState? {
+        val encoded = store.getString(key(cacheScope), null) ?: return null
+        return json.decodeFromString(FreestyleLeaseState.serializer(), encoded)
+    }
+
+    override suspend fun save(cacheScope: String, lease: FreestyleLeaseState) {
+        val value = json.encodeToString(FreestyleLeaseState.serializer(), lease)
+        check(store.edit().putString(key(cacheScope), value).commit()) {
+            "Cannot persist encrypted Freestyle lease"
+        }
+    }
+
+    override suspend fun clear(cacheScope: String) {
+        check(store.edit().remove(key(cacheScope)).commit()) {
+            "Cannot remove encrypted Freestyle lease"
+        }
+    }
+
+    private fun key(cacheScope: String) = "freestyle-lease-$cacheScope"
+}

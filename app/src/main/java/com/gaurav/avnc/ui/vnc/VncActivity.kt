@@ -104,7 +104,7 @@ class VncActivity : AppCompatActivity() {
         setupNoVideoOverlay()
 
         //Observers
-        binding.reconnectBtn.setOnClickListener { reconnect() }
+        binding.reconnectBtn.setOnClickListener { reconnect(forceTokenRefresh = viewModel.providerForceRefreshOnUserRetry()) }
         viewModel.loginInfoRequest.observe(this) { showLoginDialog() }
         viewModel.confirmationRequest.observe(this) { showConfirmationDialog() }
         viewModel.state.observe(this) { onClientStateChanged(it) }
@@ -155,7 +155,9 @@ class VncActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putParcelable(SAVED_STATE_KEY, prepareSavedState())
-        viewModel.profileLive.value?.let { outState.putProfile(it) }
+        if (viewModel.providerId == null)
+            viewModel.profileLive.value?.let { outState.putProfile(it) }
+        viewModel.providerId?.let { putOutStateProviderId(outState, it) }
     }
 
     private fun prepareSavedState(reconnectDelay: Int? = null): SavedState {
@@ -190,7 +192,7 @@ class VncActivity : AppCompatActivity() {
         runCatching {
             val startupArg = parseStartupArg(intent, savedState)
 
-            val isSavedServer = startupArg is StartupArg.ProfileId ||
+            val isSavedServer = startupArg is StartupArg.ProfileId || startupArg is StartupArg.ProviderConnection ||
                                 (startupArg is StartupArg.Profile && startupArg.profile.isSaved())
 
             val isUnlockNeeded = isSavedServer && viewModel.pref.server.lockSavedServer
@@ -222,7 +224,9 @@ class VncActivity : AppCompatActivity() {
     }
 
     private fun handleStartupFailure(cause: Throwable) {
-        var msg = cause.message ?: "An error occurred during startup"
+        var msg = if (cause is com.gaurav.avnc.provider.instabox.InstaboxException ||
+                cause is java.net.SocketTimeoutException || cause is java.io.IOException)
+            com.gaurav.avnc.provider.providerErrorMessage(cause) else cause.message ?: "An error occurred during startup"
         when (cause) {
             is MissingStartupArgException -> {
                 debugCheck(false) // Crash debug builds
@@ -238,11 +242,15 @@ class VncActivity : AppCompatActivity() {
         finish()
     }
 
-    private fun reconnect(savedState: SavedState = prepareSavedState()) {
-        //We simply create a new activity to force creation of new ViewModel
-        //which effectively restarts the connection.
+    private fun reconnect(savedState: SavedState = prepareSavedState(), forceTokenRefresh: Boolean = false) {
+        // Force-refresh permission is a boolean; no provider credential is sent in this Intent.
         if (!isFinishing) {
-            startActivity(createVncIntent(this, viewModel.profile).also {
+            viewModel.disconnectProvider()
+            val providerId = viewModel.providerId
+            val intent = if (providerId != null)
+                createProviderVncIntent(this, providerId, forceTokenRefresh)
+            else createVncIntent(this, viewModel.profile)
+            startActivity(intent.also {
                 it.putExtra(SAVED_STATE_KEY, savedState)
             })
 
@@ -271,12 +279,16 @@ class VncActivity : AppCompatActivity() {
                     delay(1.seconds)
                 }
 
-                reconnect(prepareSavedState(reconnectDelay))
+                val forceRefresh = viewModel.providerId != null && viewModel.providerNeedsTokenRefresh
+                reconnect(prepareSavedState(reconnectDelay), forceRefresh)
             }
         }
     }
 
     private fun calculateAutoReconnectDelay(): Int? {
+        if (viewModel.providerAutoReconnectBlocked || viewModel.providerPreparationInProgress)
+            return null
+
         // If disconnected when coming back from background, try to reconnect immediately
         if (wasConnectedWhenActivityStopped && (SystemClock.uptimeMillis() - onStartTime) in 0..2000) {
             Log.i(TAG, "Disconnected during activity restart, reconnecting ...")
@@ -343,7 +355,8 @@ class VncActivity : AppCompatActivity() {
         binding.frameView.keepScreenOn = false
         inputHandler.onSessionDisconnected()
         SamsungDex.setMetaKeyCapture(this, false)
-        autoReconnect()
+        // Provider ViewModels retain valid in-memory leases across native transport reconnects.
+        if (viewModel.providerId == null) autoReconnect()
     }
 
     private fun restoreFrameState() {

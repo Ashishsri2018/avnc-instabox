@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="provider_connections_title">Provider / SSH tunnels</string>
+    <string name="provider_notification_title">AVNC secure desktop</string>
+    <string name="provider_notification_text">Preparing or using a native SSH/VNC connection</string>
+    <string name="provider_notification_channel">SSH desktop connections</string>
+    <string name="provider_notification_channel_description">Keeps provider-managed native SSH and VNC connections active</string>
+    <string name="provider_intro">Configure an Instabox-compatible API, Freestyle API, or manual SSH/VNC connection. AVNC performs token login and forwarding itself; Termux and SSH shell commands are not used.</string>
+    <string name="provider_add">Add provider connection</string>
+    <string name="provider_empty">No provider connections yet. Add one to get a token, open a native SSH tunnel, and connect to VNC.</string>
+    <string name="provider_edit">Configure provider connection</string>
+    <string name="provider_new">New provider connection</string>
+    <string name="provider_connector">Connector / provider protocol</string>
+    <string name="provider_name">Connection name</string>
+    <string name="provider_api_url">HTTPS API base URL</string>
+    <string name="provider_api_key">Provider API key</string>
+    <string name="provider_machine_id">Machine ID (or discover below)</string>
+    <string name="provider_discover">Discover machines</string>
+    <string name="provider_discover_help">Reads only the machine list from the API you enter. Other protocols are not guessed to be compatible.</string>
+    <string name="provider_ssh_host">SSH gateway host</string>
+    <string name="provider_ssh_port">SSH gateway port</string>
+    <string name="provider_ssh_auth">SSH authentication</string>
+    <string name="provider_ssh_username">SSH username</string>
+    <string name="provider_ssh_token">SSH token / full token login</string>
+    <string name="provider_ssh_password">SSH password</string>
+    <string name="provider_private_key">Private key (PEM or PKCS#8)</string>
+    <string name="provider_key_pin">SHA256 SSH host-key pin (optional)</string>
+    <string name="provider_key_pin_help">Leave blank to verify a new host key explicitly. A supplied pin is never bypassed.</string>
+    <string name="provider_vnc_host">VNC host inside the machine</string>
+    <string name="provider_vnc_port">VNC port inside the machine</string>
+    <string name="provider_vnc_password">Optional VNC/RFB password</string>
+    <string name="provider_desktop_width">Desktop width</string>
+    <string name="provider_desktop_height">Desktop height</string>
+    <string name="provider_secure_storage">Settings, API keys, passwords, private keys, and cached tokens are stored with Android Keystore encryption on Android 6+. They are excluded from profile exports and Android backup.</string>
+    <string name="provider_freestyle_help">Instabox installs and starts its desktop through its own API. Freestyle creates a temporary identity and a 15-minute SSH token, and requires an existing VNC service in the VM. The app never claims an arbitrary custom API is compatible.</string>
+    <string name="provider_save">Save</string>
+    <string name="provider_save_connect">Save &amp; connect</string>
+    <string name="provider_connect">Connect</string>
+    <string name="provider_delete">Delete</string>
+    <string name="provider_discard">Cancel</string>
+    <string name="provider_saved">Connection saved securely</string>
+    <string name="provider_no_machines">No machines were returned. Check the API key and its permissions.</string>
+    <string name="provider_machine">Machine: %1$s</string>
+    <string name="provider_delete_title">Delete this saved connection?</string>
+    <string name="provider_delete_message">This deletes its local encrypted settings, credentials, and cached SSH token. It does not delete the remote machine or revoke credentials on the provider.</string>
+    <string name="provider_old_android">Protected provider settings require Android 6 or newer. Existing ordinary AVNC connections remain available.</string>
+    <string name="provider_native_ssh_only">No shell command, external SSH app, or VPN/root permission is required.</string>
+    <string-array name="provider_connectors">
+        <item>Instabox-compatible API</item>
+        <item>Manual SSH-VNC (any gateway)</item>
+    </string-array>
+    <string-array name="provider_ssh_authentication">
+        <item>SSH token</item>
+        <item>Password</item>
+        <item>Private key</item>
+    </string-array>
+</resources>

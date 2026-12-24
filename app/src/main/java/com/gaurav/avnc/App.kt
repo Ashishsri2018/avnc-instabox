@@ -15,6 +15,9 @@ import com.gaurav.avnc.util.AppPreferences
 
 class App : Application() {
 
+    /** Constructed only when explicitly used; ordinary AVNC startup does not open a Keystore vault. */
+    val providerRepository by lazy { com.gaurav.avnc.provider.ProviderRepository(this) }
+
     @Keep
     lateinit var prefs: AppPreferences
 

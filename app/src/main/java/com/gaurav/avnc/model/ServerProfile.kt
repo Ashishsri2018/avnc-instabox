@@ -11,6 +11,7 @@ package com.gaurav.avnc.model
 import android.os.Parcelable
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Ignore
 import androidx.room.PrimaryKey
 import kotlinx.parcelize.IgnoredOnParcel
 import kotlinx.parcelize.Parcelize
@@ -198,6 +199,9 @@ data class ServerProfile(
         // SSH auth types
         const val SSH_AUTH_KEY = 1
         const val SSH_AUTH_PASSWORD = 2
+        // Username carries this connection's protected/token value at runtime only.
+        // Providers do not persist it in a ServerProfile, Room, exports or logs.
+        const val SSH_AUTH_TOKEN = 3
 
         // View Modes
         const val VIEW_MODE_NORMAL = 0
@@ -211,9 +215,24 @@ data class ServerProfile(
         const val FLAG_CONNECT_ON_APP_START = 0x08L
     }
 
-    /**
-     * Delegated property builder for [flags] field.
-     */
+    /** One-time native SSH token. Runtime use only: room, JSON and Parcel do not persist it.
+     *  The generated data-class toString is overridden below because native VNC also stores its RFB password here. */
+    @IgnoredOnParcel
+    @Ignore
+    @kotlinx.serialization.Transient
+    var sshRuntimeToken: String = ""
+
+    /** Nonsecret trust pin, supplied separately by provider/custom configuration. */
+    @Ignore
+    @IgnoredOnParcel
+    @kotlinx.serialization.Transient
+    var sshHostKeyFingerprint: String = ""
+
+    override fun toString() = "ServerProfile(ID=$ID, name=$name, host=$host, port=$port, " +
+            "channelType=$channelType, sshHost=$sshHost, sshPort=$sshPort, sshAuthType=$sshAuthType)"
+
+
+    /** Delegated property builder for the existing compatibility flags in [flags]. */
     private class Flag(val flag: Long) {
         operator fun getValue(p: ServerProfile, kp: KProperty<*>) = (p.flags and flag) != 0L
         operator fun setValue(p: ServerProfile, kp: KProperty<*>, value: Boolean) {

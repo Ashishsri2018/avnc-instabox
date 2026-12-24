@@ -1,0 +1,221 @@
+/*
+ * Copyright (c) 2026  AVNC provider contributors.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+package com.gaurav.avnc.provider.freestyle
+
+import com.gaurav.avnc.provider.PreparedTunnel
+import com.gaurav.avnc.provider.ProviderMachine
+import com.gaurav.avnc.provider.ProviderSecrets
+import com.gaurav.avnc.provider.ProviderSettings
+import com.gaurav.avnc.provider.SshAuthMode
+import com.gaurav.avnc.provider.endpoint
+import com.gaurav.avnc.provider.cacheScope
+import com.gaurav.avnc.provider.instabox.ProviderProtocolApi
+import com.gaurav.avnc.provider.instabox.ProviderHttpException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.net.URI
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/** Explicit Freestyle v5 identity lifecycle. Never fall back to an Instabox endpoint for this protocol. */
+interface FreestyleApi {
+    suspend fun getVm(key: String, idOrSlug: String): FreestyleVm
+    suspend fun startVm(key: String, id: String)
+    suspend fun createIdentity(key: String): String
+    suspend fun grantVm(key: String, identityId: String, vmId: String)
+    suspend fun issueToken(key: String, identityId: String, expiresAt: String): String
+    suspend fun deleteIdentity(key: String, identityId: String)
+}
+
+@Serializable
+data class FreestyleVm(val id: String, val state: String)
+@Serializable private data class IdentityResponse(val id: String)
+@Serializable private data class IdentityTokenResponse(val token: String)
+@Serializable internal data class FreestyleErrorBody(val message: String? = null, val error: String? = null)
+
+@Serializable
+data class FreestyleLeaseState(
+        val identityId: String,
+        val vmId: String,
+        val token: String,
+        val expiryMs: Long,
+) {
+    override fun toString() = "FreestyleLeaseState(<redacted>)"
+}
+
+/** Keystore-backed in production; tests may provide an isolated process-local implementation. */
+interface FreestyleLeaseStore {
+    suspend fun load(cacheScope: String): FreestyleLeaseState?
+    suspend fun save(cacheScope: String, lease: FreestyleLeaseState)
+    suspend fun clear(cacheScope: String)
+}
+
+/** Short-lived identity/token bundle whose string representation never discloses its credential fields. */
+class FreestyleIdentityLease internal constructor(
+        private val api: FreestyleApi,
+        private val apiKey: String,
+        private val identityId: String,
+        private val leaseStore: FreestyleLeaseStore? = null,
+        private val cacheScope: String = "",
+    ) : com.gaurav.avnc.provider.ProviderLease {
+    override suspend fun revoke() {
+        // Remove resurrection state before best-effort remote revocation; tokens independently expire in 15 minutes.
+        leaseStore?.clear(cacheScope)
+        api.deleteIdentity(apiKey, identityId)
+    }
+}
+
+class FreestyleProvider(
+        private val factory: (URI) -> FreestyleApi = ::HttpFreestyleApi,
+        private val clock: () -> Long = System::currentTimeMillis,
+        private val waiter: suspend (Long) -> Unit = ::delay,
+        private val vmDeadlineMs: Long = 180_000,
+        private val leaseStore: FreestyleLeaseStore? = null,
+) {
+    private val mutex = Mutex()
+
+    suspend fun discover(settings: ProviderSettings, secrets: ProviderSecrets): List<ProviderMachine> {
+        val vm = api(settings).getVm(key(secrets), settings.machineId)
+        return listOf(ProviderMachine(vm.id, vm.id, vm.state))
+    }
+
+    suspend fun prepare(settings: ProviderSettings, secrets: ProviderSecrets,
+                        forceTokenRefresh: Boolean = false): PreparedTunnel = mutex.withLock {
+        require(settings.sshHost.isNotBlank()) { "Freestyle SSH gateway is required" }
+        require(settings.vncPort in 1..65535 && settings.sshPort in 1..65535) { "Invalid SSH/VNC port" }
+        val api = api(settings)
+        val key = key(secrets)
+        require(settings.machineId.isNotBlank()) { "Freestyle VM ID or slug is required" }
+        val cacheScope = settings.cacheScope(key)
+        val stored = leaseStore?.load(cacheScope)
+        if (stored != null && (forceTokenRefresh || stored.expiryMs <= clock() + REUSE_MARGIN_MS)) {
+            runCatching { FreestyleIdentityLease(api, key, stored.identityId, leaseStore, cacheScope).revoke() }
+            leaseStore.clear(cacheScope)
+        }
+        val vm = awaitRunning(api, key, settings.machineId)
+        if (stored != null) {
+            if (!forceTokenRefresh && stored.vmId == vm.id && stored.expiryMs > clock() + REUSE_MARGIN_MS) {
+                return@withLock prepared(settings, vm.id, stored.token, stored.expiryMs,
+                        FreestyleIdentityLease(api, key, stored.identityId, leaseStore, cacheScope))
+            }
+            // A changed backend VM resolution must never reuse an identity granted to the old VM.
+            runCatching { FreestyleIdentityLease(api, key, stored.identityId, leaseStore, cacheScope).revoke() }
+            leaseStore.clear(cacheScope)
+        }
+        // Slugs are never used in the grant or token login, even if discovery used one.
+        val identity = api.createIdentity(key)
+        try {
+            api.grantVm(key, identity, vm.id)
+            val expiry = clock() + TOKEN_TTL_MS
+            val token = api.issueToken(key, identity, rfc3339(expiry))
+            leaseStore?.save(cacheScope, FreestyleLeaseState(identity, vm.id, token, expiry))
+            prepared(settings, vm.id, token, expiry,
+                    FreestyleIdentityLease(api, key, identity, leaseStore, cacheScope))
+        } catch (failure: Throwable) {
+            leaseStore?.clear(cacheScope)
+            val cleanup = runCatching { api.deleteIdentity(key, identity) }
+            cleanup.exceptionOrNull()?.let(failure::addSuppressed)
+            throw failure
+        }
+    }
+
+    private fun prepared(settings: ProviderSettings, vmId: String, token: String, expiry: Long,
+                         lease: FreestyleIdentityLease) = PreparedTunnel(
+            profileName = settings.label.ifBlank { vmId },
+            sshHost = settings.sshHost,
+            sshPort = settings.sshPort,
+            authMode = SshAuthMode.SSH_AUTH_TOKEN,
+            username = "$vmId+${settings.sshUsername.ifBlank { "root" }}:$token",
+            password = "",
+            privateKey = "",
+            hostKeyFingerprint = settings.hostKeyFingerprint,
+            vncHost = settings.vncHost,
+            vncPort = settings.vncPort,
+            vncPassword = "",
+            expiryMs = expiry,
+            canRefreshToken = true,
+            lease = lease,
+    )
+
+    private suspend fun awaitRunning(api: FreestyleApi, key: String, machineId: String): FreestyleVm {
+        val deadline = clock() + vmDeadlineMs
+        var machine = api.getVm(key, machineId)
+        if (machine.state != "running") {
+            api.startVm(key, machine.id)
+            // Fix the grant/login identity to the returned VM ID, even when lookup used a slug.
+            machine = api.getVm(key, machine.id)
+        }
+        while (true) {
+            if (machine.state == "running") return machine
+            if (clock() >= deadline) throw java.net.SocketTimeoutException("Freestyle VM did not become running")
+            waiter(2_000L)
+            machine = api.getVm(key, machine.id)
+        }
+    }
+
+    private fun api(settings: ProviderSettings) = factory(settings.endpoint())
+    private fun key(secrets: ProviderSecrets) = secrets.apiKey.orEmpty().also { require(it.isNotBlank()) { "API key is required" } }
+
+    companion object {
+        const val TOKEN_TTL_MS = 15 * 60_000L
+        private const val REUSE_MARGIN_MS = 30_000L
+        fun rfc3339(timeMs: Long): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }.format(Date(timeMs))
+    }
+}
+
+class HttpFreestyleApi(endpoint: URI) : FreestyleApi {
+    private val endpoint = ProviderProtocolApi.requireEndpoint(endpoint)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    override suspend fun getVm(key: String, idOrSlug: String): FreestyleVm =
+            request(key, "GET", "/v5/vms/${escape(idOrSlug)}").let { json.decodeFromString(it) }
+
+    override suspend fun startVm(key: String, id: String) {
+        request(key, "POST", "/v5/vms/${escape(id)}/start").let { /* Response body is provider-defined; poll the VM state. */ }
+    }
+
+    override suspend fun createIdentity(key: String): String =
+            request(key, "POST", "/v5/identities", "{}").let { json.decodeFromString<IdentityResponse>(it).id }
+
+    override suspend fun grantVm(key: String, identityId: String, vmId: String) {
+        val body = buildJsonObject { put("vmId", vmId) }.toString()
+        request(key, "POST", "/v5/identities/${escape(identityId)}/permissions/vm", body)
+    }
+
+    override suspend fun issueToken(key: String, identityId: String, expiresAt: String): String =
+            request(key, "POST", "/v5/identities/${escape(identityId)}/tokens",
+                    buildJsonObject { put("expiresAt", expiresAt) }.toString())
+                    .let { json.decodeFromString<IdentityTokenResponse>(it).token }
+
+    override suspend fun deleteIdentity(key: String, identityId: String) {
+        request(key, "DELETE", "/v5/identities/${escape(identityId)}")
+    }
+
+    private suspend fun request(key: String, method: String, path: String, body: String? = null): String {
+        val url = ProviderProtocolApi.resolve(endpoint, path)
+        try {
+            return ProviderProtocolApi.execute("Freestyle", url, method, body) { request ->
+                request.setRequestProperty("Authorization", "Bearer $key")
+            }
+        } catch (error: ProviderHttpException) {
+            val body = error.from { json.decodeFromString<FreestyleErrorBody>(it) }
+            throw com.gaurav.avnc.provider.instabox.InstaboxException(error.status,
+                    com.gaurav.avnc.provider.instabox.InstaboxError(code = "freestyle_error", message = body.message ?: body.error ?: "Freestyle rejected request"))
+        }
+    }
+
+    private fun escape(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+}

@@ -49,12 +49,13 @@ class RemoteSession(private val observer: Observer) {
     private var stopRequested = false
 
     /**
-     * Starts remote session for given [profile].
-     * For now, [start] can be called only once for an instance.
+     * Starts a session. After a clean disconnect, an existing provider ViewModel may start
+     *     * a fresh session while retaining its opaque provider ID and in-memory credential lease.
      */
     @Synchronized
     fun start(profile: ServerProfile) {
-        check(sessionThread == null) { "Session re-start is not yet supported" }
+        // start() still cannot overlap an active receiver. Provider retry occurs after onDisconnected.
+        check(sessionThread?.isAlive != true) { "Cannot overlap two active sessions" }
 
         log("Requesting session start")
         stopRequested = false

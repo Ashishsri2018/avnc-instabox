@@ -37,5 +37,9 @@ vcs.xml
 #SIMD tester
 gastest.o
 
+# Local Kotlin/Gradle state
+.kotlin/
+*.log
+
 #Private data
 private/

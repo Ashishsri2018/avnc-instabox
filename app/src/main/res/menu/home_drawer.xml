@@ -8,6 +8,11 @@
 
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
     <item
+        android:id="@+id/provider_connections"
+        android:icon="@drawable/ic_key"
+        android:title="@string/provider_connections_title" />
+
+    <item
         android:id="@+id/settings"
         android:icon="@drawable/ic_settings"
         android:title="@string/title_settings" />

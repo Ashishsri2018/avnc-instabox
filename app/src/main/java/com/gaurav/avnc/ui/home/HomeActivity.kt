@@ -82,6 +82,7 @@ class HomeActivity : AppCompatActivity() {
      */
     private fun onMenuItemSelected(itemId: Int): Boolean {
         when (itemId) {
+            R.id.provider_connections -> showProviderConnections()
             R.id.settings -> showSettings()
             R.id.about -> showAbout()
             R.id.report_bug -> launchBugReport()
@@ -100,6 +101,10 @@ class HomeActivity : AppCompatActivity() {
      */
     private fun showSettings() {
         startActivity(Intent(this, PrefsActivity::class.java))
+    }
+
+    private fun showProviderConnections() {
+        startActivity(Intent(this, com.gaurav.avnc.ui.provider.ProviderActivity::class.java))
     }
 
     private fun showAbout() {

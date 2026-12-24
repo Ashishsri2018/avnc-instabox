@@ -25,6 +25,8 @@ import com.gaurav.avnc.vnc.VncUri
  *********************************************************************************************/
 private const val PROFILE_KEY = "com.gaurav.avnc.server_profile"
 private const val PROFILE_ID_KEY = "com.gaurav.avnc.server_profile_id"
+private const val PROVIDER_ID_KEY = "com.gaurav.avnc.provider_id"
+private const val PROVIDER_FORCE_REFRESH_KEY = "com.gaurav.avnc.provider_force_token_refresh"
 
 fun Bundle.putProfile(profile: ServerProfile) {
     putParcelable(PROFILE_KEY, profile)
@@ -51,6 +53,15 @@ fun startVncActivity(source: Activity, uri: VncUri) {
     startVncActivity(source, uri.toServerProfile())
 }
 
+/** Only the opaque saved-provider ID enters the Intent. Credential-bearing profiles never cross this boundary. */
+fun createProviderVncIntent(context: Context, providerId: String, forceTokenRefresh: Boolean = false): Intent =
+        Intent(context, VncActivity::class.java).putExtra(PROVIDER_ID_KEY, providerId)
+                .putExtra(PROVIDER_FORCE_REFRESH_KEY, forceTokenRefresh)
+
+fun startProviderVncActivity(source: Activity, providerId: String) {
+    source.startActivity(createProviderVncIntent(source, providerId))
+}
+
 
 /**********************************************************************************************
  * Argument parser
@@ -58,6 +69,7 @@ fun startVncActivity(source: Activity, uri: VncUri) {
 sealed class StartupArg {
     data class Profile(val profile: ServerProfile) : StartupArg()
     data class ProfileId(val id: Long) : StartupArg()
+    data class ProviderConnection(val id: String, val forceTokenRefresh: Boolean = false) : StartupArg()
 }
 
 class MissingStartupArgException : Exception()
@@ -73,6 +85,12 @@ fun parseStartupArg(intent: Intent, savedState: Bundle?): StartupArg {
     if (id != 0L)
         return StartupArg.ProfileId(id)
 
+    val providerId = intent.getStringExtra(PROVIDER_ID_KEY)
+            ?: savedState?.getString(PROVIDER_ID_KEY)
+    if (providerId != null)
+        return StartupArg.ProviderConnection(providerId,
+                    intent.getBooleanExtra(PROVIDER_FORCE_REFRESH_KEY, false))
+
     throw MissingStartupArgException()
 }
 
@@ -80,12 +98,19 @@ fun parseStartupArg(intent: Intent, savedState: Bundle?): StartupArg {
  * Session start
  *********************************************************************************************/
 
+fun putOutStateProviderId(outState: Bundle, providerId: String) {
+    outState.putString(PROVIDER_ID_KEY, providerId)
+}
+
 class InvalidProfileIdException(val id: Long) : Exception("Error: Invalid Server ID")
 
 suspend fun startSession(startupArg: StartupArg, viewModel: VncViewModel) {
     val dao = MainDb.getInstance(viewModel.app).serverProfileDao
-    val profile = loadProfile(startupArg, dao)
-    viewModel.initConnection(profile)
+    when (startupArg) {
+        is StartupArg.ProviderConnection -> viewModel.initProviderConnection(startupArg.id, startupArg.forceTokenRefresh)
+        is StartupArg.Profile -> viewModel.initConnection(loadProfile(startupArg, dao))
+        is StartupArg.ProfileId -> viewModel.initConnection(loadProfile(startupArg, dao))
+    }
 }
 
 private suspend fun loadProfile(startupArg: StartupArg, dao: ServerProfileDao): ServerProfile {
@@ -93,5 +118,6 @@ private suspend fun loadProfile(startupArg: StartupArg, dao: ServerProfileDao): 
         is StartupArg.Profile -> return startupArg.profile
         is StartupArg.ProfileId -> return dao.getByID(startupArg.id)
                                           ?: throw InvalidProfileIdException(startupArg.id)
+        is StartupArg.ProviderConnection -> throw IllegalArgumentException("Provider connections use encrypted provider IDs, not Room profiles")
     }
 }

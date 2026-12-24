@@ -44,9 +44,12 @@ import java.security.MessageDigest
  * Known hosts & keys are stored in a file inside app's private storage.
  * For unknown host, user is prompted to confirm the key.
  */
-class HostKeyVerifier(private val observer: SshClient.Observer) : ServerHostKeyVerifier {
+class HostKeyVerifier(private val observer: SshClient.Observer, fingerprint: String = "") : ServerHostKeyVerifier {
+    private val pinned = fingerprint.ifBlank { null }?.let { SshHostKeyPin(it) }
 
     override fun verifyServerHostKey(hostname: String, port: Int, keyAlgorithm: String, key: ByteArray): Boolean {
+        // A configured pin must match. Falling back to trust-on-first-use would defeat pinning.
+        if (pinned != null) return pinned.matches(keyAlgorithm, key)
         val knownHostsFile = observer.getKnownSshHostsFile()
         val knownHosts = KnownHosts(knownHostsFile)
         val verificationResult = knownHosts.verifyHostkey(hostname, keyAlgorithm, key)
@@ -133,7 +136,19 @@ class TunnelGate(val host: String, val port: Int, private val forwarder: LocalPo
     }
 }
 
-class SshTunnelException(message: String = "", cause: Throwable? = null) : IOException(message, cause)
+open class SshTunnelException @JvmOverloads constructor(message: String = "", cause: Throwable? = null) : IOException(message, cause)
+
+/** Only this defined token-login rejection may cause one API token refresh. Transport errors never do. */
+class SshAuthenticationException(message: String) : SshTunnelException(message)
+
+internal fun isTokenAuthenticationFailure(error: Throwable): Boolean {
+    var current: Throwable? = error
+    while (current != null) {
+        if (current is SshAuthenticationException) return true
+        current = current.cause
+    }
+    return false
+}
 
 /**
  * Manager for SSH Tunnel
@@ -176,7 +191,7 @@ class SshClient(private val observer: Observer) {
             try {
                 return Connection(address.hostAddress, profile.sshPort).apply {
                     removeUnsupportedCiphers(this)
-                    connect(HostKeyVerifier(observer))
+                    connect(HostKeyVerifier(observer, profile.sshHostKeyFingerprint))
                 }
             } catch (e: IOException) {
                 if (e.cause is NoRouteToHostException) continue
@@ -187,7 +202,7 @@ class SshClient(private val observer: Observer) {
         throw SshTunnelException("Unreachable SSH host: ${profile.sshHost}")
     }
 
-    private fun authenticate(connection: Connection, profile: ServerProfile) {
+    internal fun authenticate(connection: Connection, profile: ServerProfile) {
         when (profile.sshAuthType) {
             ServerProfile.SSH_AUTH_PASSWORD -> {
                 val password = observer.getSshPassword()  //Possibly blocking call
@@ -213,6 +228,13 @@ class SshClient(private val observer: Observer) {
 
                 if (!connection.isAuthenticationComplete)
                     throw SshTunnelException("SSH Key authentication failed")
+            }
+            ServerProfile.SSH_AUTH_TOKEN -> {
+                if (profile.sshRuntimeToken.isEmpty())
+                    throw SshAuthenticationException("SSH token is missing; provision or enter a token before connecting")
+                connection.authenticateWithNone(profile.sshRuntimeToken)
+                if (!connection.isAuthenticationComplete)
+                    throw SshAuthenticationException("SSH token authentication failed or token has expired")
             }
             else -> throw SshTunnelException("Unknown SSH auth type: ${profile.sshAuthType}")
         }

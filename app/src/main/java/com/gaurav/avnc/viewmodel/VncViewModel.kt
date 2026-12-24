@@ -41,7 +41,18 @@ import com.gaurav.avnc.vnc.VncClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import com.gaurav.avnc.provider.AndroidProviderGateway
+import com.gaurav.avnc.provider.PreparedTunnel
+import com.gaurav.avnc.provider.ProviderGateway
+import com.gaurav.avnc.provider.ProviderRetryAction
+import com.gaurav.avnc.provider.ProviderRetryState
+import com.gaurav.avnc.provider.toServerProfile
+import com.gaurav.avnc.provider.providerErrorMessage
+import com.gaurav.avnc.viewmodel.service.isTokenAuthenticationFailure
+import com.gaurav.avnc.viewmodel.service.SshAuthenticationException
 import java.io.IOException
 import java.lang.ref.WeakReference
 import java.security.cert.X509Certificate
@@ -108,6 +119,30 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
     }
 
     lateinit var profile: ServerProfile
+
+    /** Only this opaque ID crosses activity restart boundaries for provider connections. */
+    var providerId: String? = null
+        private set
+    var providerPreparationInProgress = false
+        private set
+    var providerSessionPrepared = false
+        private set
+    var providerNeedsTokenRefresh = false
+        private set
+    val providerRefreshUsed: Boolean
+        get() = providerRetryState.tokenRefreshUsed
+    private var providerCanRefreshToken = false
+    private var providerRetryState = ProviderRetryState()
+    private var providerTunnelExpiryMs: Long? = null
+
+    /** Test seams are Android-free; production uses actual foreground service and encrypted repository. */
+    internal var providerGateway: ProviderGateway = AndroidProviderGateway(app)
+    private var providerJob: Job? = null
+
+    val providerAutoReconnectBlocked: Boolean
+        get() = providerId != null &&
+                (providerPreparationInProgress || !providerSessionPrepared ||
+                        (providerNeedsTokenRefresh && (!providerCanRefreshToken || providerRefreshUsed)))
 
     /**
      * Live version of [profile], allows easier access from UI layer
@@ -219,6 +254,8 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
 
     override fun onCleared() {
         super.onCleared()
+        providerJob?.cancel()
+        providerGateway.release()
         session.stop()
     }
 
@@ -230,6 +267,51 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
     /**
      * Initialize VNC connection.
      * It can be called multiple times due to activity restarts.
+     */
+    fun initProviderConnection(id: String, forceTokenRefresh: Boolean = false) {
+        if (state.value != State.Created) return
+        require(id.isNotBlank()) { "Provider connection ID is required" }
+        providerId = id
+        providerPreparationInProgress = true
+        providerRetryState = ProviderRetryState(forceTokenRefresh)
+        providerTunnelExpiryMs = null
+        profile = ServerProfile(name = "Provisioned desktop")
+        profileLive.value = profile
+        state.value = State.Connecting
+        providerJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val prepared = providerGateway.prepare(id, forceTokenRefresh)
+                withContext(Dispatchers.Main) {
+                    profile = prepared.toServerProfile()
+                    profileLive.value = profile
+                    providerTunnelExpiryMs = prepared.expiryMs
+                    providerCanRefreshToken = prepared.canRefreshToken
+                    providerSessionPrepared = true
+                    providerPreparationInProgress = false
+                    initConnection(profile)
+                }
+            } catch (error: Throwable) {
+                withContext(Dispatchers.Main) {
+                    providerPreparationInProgress = false
+                    disconnectReason.value = providerErrorMessage(error)
+                    state.value = State.Disconnected
+                }
+                providerGateway.release()
+            }
+        }
+    }
+
+    fun disconnectProvider() {
+        providerJob?.cancel()
+        providerGateway.release()
+    }
+
+    /** Only an explicit user retry may begin a fresh one-shot authentication retry cycle. */
+    fun providerForceRefreshOnUserRetry() = providerId != null && providerCanRefreshToken &&
+            providerNeedsTokenRefresh
+
+    /**
+     * Called after an activity completes an auth-failure refresh. No token is stored in this Intent or profile.
      */
     fun initConnection(profile: ServerProfile) {
         if (state.value == State.Created) {
@@ -441,6 +523,55 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
     }
 
 
+    /**
+     * A transport disconnect does not discard a usable temporary credential. Only the specifically
+     * classified SSH-token rejection consumes this session's one automatic credential refresh.
+     */
+    private fun scheduleProviderRetry() {
+        val action = providerRetryState.nextAction(
+                processHasProvider = providerId != null,
+                canRefreshToken = providerCanRefreshToken,
+                tokenAuthenticationFailed = providerNeedsTokenRefresh,
+                expiryMs = providerTunnelExpiryMs)
+        if (action == ProviderRetryAction.STOP ||
+                (!providerNeedsTokenRefresh && !pref.server.autoReconnect && !profile.enableWol)) {
+            providerGateway.release()
+            return
+        }
+
+        providerPreparationInProgress = action == ProviderRetryAction.REFRESH_CREDENTIAL
+        state.value = State.Connecting
+        val id = providerId ?: return
+        providerJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // Let RemoteSession finish and release its old SSH socket before constructing a new client.
+                delay(if (action == ProviderRetryAction.REFRESH_CREDENTIAL) 500 else 1_000)
+                val prepared = if (action == ProviderRetryAction.REFRESH_CREDENTIAL)
+                    providerGateway.prepare(id, forceTokenRefresh = true) else null
+                withContext(Dispatchers.Main) {
+                    prepared?.let {
+                        profile = it.toServerProfile()
+                        profileLive.value = profile
+                        providerTunnelExpiryMs = it.expiryMs
+                        providerCanRefreshToken = it.canRefreshToken
+                    }
+                    providerNeedsTokenRefresh = false
+                    providerPreparationInProgress = false
+                    providerSessionPrepared = true
+                    state.value = State.Created
+                    initConnection(profile)
+                }
+            } catch (error: Throwable) {
+                withContext(Dispatchers.Main) {
+                    providerPreparationInProgress = false
+                    disconnectReason.value = providerErrorMessage(error)
+                    state.value = State.Disconnected
+                    providerGateway.release()
+                }
+            }
+        }
+    }
+
     /**************************************************************************
      * Session observer
      **************************************************************************/
@@ -465,17 +596,27 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
         }
 
         override fun onDisconnected() {
-            // Block until main thread is synchronised with disconnected state
+            // Synchronize the receiver with main before allowing a new native session to be armed.
             runBlocking(Dispatchers.Main) {
                 state.value = State.Disconnected
                 client = null
                 messenger = null
+                if (providerId != null) scheduleProviderRetry()
             }
         }
 
         override fun onConnectionError(error: Throwable) {
+            if (providerId != null) {
+                providerNeedsTokenRefresh = providerCanRefreshToken && isTokenAuthenticationFailure(error)
+                val message = if (providerNeedsTokenRefresh)
+                    "The SSH token was rejected. Check the machine and provider API key before refreshing it."
+                else providerErrorMessage(error)
+                disconnectReason.postValue(message)
+                return
+            }
             when (error) {
                 is IOException -> disconnectReason.postValue(error.message)
+                is SshAuthenticationException -> disconnectReason.postValue("SSH token authentication failed")
                 is UnsatisfiedLinkError -> disconnectReason.postValue("Native library is missing! Please install correct" +
                                                                       " version of AVNC from F-Droid or Google Play")
             }
