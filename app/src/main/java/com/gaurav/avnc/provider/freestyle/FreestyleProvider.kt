@@ -37,6 +37,7 @@ private val TRANSIENT_HTTP_STATUSES = setOf(429, 500, 502, 503, 504)
 interface FreestyleApi {
     suspend fun getVm(key: String, idOrSlug: String): FreestyleVm
     suspend fun startVm(key: String, id: String): FreestyleVm
+    suspend fun pauseVm(key: String, id: String): FreestyleVm
     suspend fun createIdentity(key: String): String
     suspend fun grantVm(key: String, identityId: String, vmId: String)
     suspend fun issueToken(key: String, identityId: String, expiresAt: String): String
@@ -136,6 +137,23 @@ class FreestyleProvider(
                 cleanup.exceptionOrNull()?.let(failure::addSuppressed)
             }
             throw failure
+        }
+    }
+
+    suspend fun pause(settings: ProviderSettings, secrets: ProviderSecrets): String = mutex.withLock {
+        val api = api(settings)
+        val key = key(secrets)
+        require(settings.machineId.isNotBlank()) { "Freestyle VM ID or slug is required" }
+        val deadline = clock() + vmDeadlineMs
+        var vm = retryingRead(deadline) { api.getVm(key, settings.machineId) }
+        while (vm.state == "starting" || vm.state == "pausing") {
+            waitFor(START_POLL_INTERVAL_MS, deadline, "Freestyle VM did not become ready to pause")
+            vm = retryingRead(deadline) { api.getVm(key, vm.id) }
+        }
+        when (vm.state) {
+            "paused", "stopped" -> vm.state
+            "running" -> api.pauseVm(key, vm.id).state
+            else -> throw IOException("Freestyle VM cannot be paused while it is ${vm.state}")
         }
     }
 
@@ -248,6 +266,9 @@ class HttpFreestyleApi(endpoint: URI) : FreestyleApi {
 
     override suspend fun startVm(key: String, id: String): FreestyleVm =
             request(key, "POST", "/v5/vms/${escape(id)}/start").let { json.decodeFromString(it) }
+
+    override suspend fun pauseVm(key: String, id: String): FreestyleVm =
+            request(key, "POST", "/v5/vms/${escape(id)}/pause").let { json.decodeFromString(it) }
 
     override suspend fun createIdentity(key: String): String =
             request(key, "POST", "/v5/identities", "{}").let { json.decodeFromString<IdentityResponse>(it).id }

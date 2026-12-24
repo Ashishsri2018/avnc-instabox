@@ -101,6 +101,30 @@ class InstaboxProvisioner(
         }
     }
 
+    suspend fun pauseMachine(apiKey: String, machineId: String): String {
+        val deadline = deadline(policy.machineDeadlineMs)
+        var machine = retryingRead(deadline) { api.getMachine(apiKey, machineId) }
+        while (machine.state in TRANSITIONAL_STATES) {
+            wait(policy.pollIntervalMs, deadline, "Machine did not become ready to pause")
+            machine = retryingRead(deadline) { api.getMachine(apiKey, machineId) }
+        }
+        when (machine.state) {
+            "stopped", "suspended" -> return machine.state
+            "running" -> Unit
+            else -> throw IOException("Machine cannot be paused while it is ${machine.state}")
+        }
+        var completed: MachineOperation? = null
+        try {
+            completed = awaitTerminalOperation(apiKey, api.suspendMachine(apiKey, machineId))
+        } catch (e: InstaboxException) {
+            if (e.error.code != "operation_conflict") throw e
+            completed = e.error.operationId?.let {
+                awaitTerminalOperation(apiKey, MachineOperation(it, machineId, "suspend", "running"))
+            }
+        }
+        return completed?.machine?.state ?: "suspended"
+    }
+
     private suspend fun awaitTerminalOperation(apiKey: String, initial: MachineOperation): MachineOperation {
         if (initial.state == "succeeded") return initial
         if (initial.state in FAILED_STATES) throw operationFailure(initial)

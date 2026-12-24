@@ -62,6 +62,11 @@
     <string name="provider_save_only">Save</string>
     <string name="provider_connect">Save &amp; connect</string>
     <string name="provider_connect_short">Connect</string>
+    <string name="provider_pause">Pause</string>
+    <string name="provider_pausing">Pausing machine…</string>
+    <string name="provider_machine_paused">Machine is %1$s</string>
+    <string name="provider_card_machine">Machine: %1$s</string>
+    <string name="provider_card_host">Host: %1$s</string>
     <string name="provider_delete_short">Delete</string>
     <string name="provider_saved">Encrypted connection saved</string>
     <string name="provider_deleted">Local connection deleted</string>

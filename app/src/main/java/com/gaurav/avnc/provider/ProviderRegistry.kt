@@ -70,6 +70,7 @@ interface ProviderLease {
 interface ConnectionProvider {
     suspend fun discover(settings: ProviderSettings, secrets: ProviderSecrets): List<ProviderMachine>
     suspend fun prepare(settings: ProviderSettings, secrets: ProviderSecrets, forceTokenRefresh: Boolean = false): PreparedTunnel
+    suspend fun pause(settings: ProviderSettings, secrets: ProviderSecrets): String
 }
 
 /** Runtime parameters for the native tunnel. Never parsed as an SSH shell command. */
@@ -127,6 +128,9 @@ class ProviderRegistry private constructor(
         return connector(settings).prepare(settings, secrets, forceTokenRefresh)
     }
 
+    suspend fun pause(settings: ProviderSettings, secrets: ProviderSecrets): String =
+            connector(settings).pause(settings, secrets)
+
     private fun connector(settings: ProviderSettings): ConnectionProvider = connectors[settings.connector]
             ?: throw UnsupportedOperationException("Unsupported provider connector: ${settings.connector}")
 
@@ -166,6 +170,14 @@ class CompatibleRestProvider(private val apiFactory: (URI) -> ProviderApi, priva
         }
     }
 
+    override suspend fun pause(settings: ProviderSettings, secrets: ProviderSecrets): String {
+        require(settings.machineId.isNotBlank()) { "Machine ID is required" }
+        return mutex.withLock {
+            InstaboxProvisioner(apiFactory(settings.endpoint()), tokenCache)
+                    .pauseMachine(requireApiKey(secrets), settings.machineId)
+        }
+    }
+
     private fun requireApiKey(secrets: ProviderSecrets) = secrets.apiKey.orEmpty()
             .also { require(it.isNotBlank()) { "An API key is required" } }
 }
@@ -174,12 +186,18 @@ class FreestyleConnectionProvider(private val provider: FreestyleProvider) : Con
     override suspend fun discover(settings: ProviderSettings, secrets: ProviderSecrets) = provider.discover(settings, secrets)
     override suspend fun prepare(settings: ProviderSettings, secrets: ProviderSecrets, forceTokenRefresh: Boolean) =
             provider.prepare(settings, secrets, forceTokenRefresh)
+    override suspend fun pause(settings: ProviderSettings, secrets: ProviderSecrets): String =
+            provider.pause(settings, secrets)
 }
 
 /** Pasted SSH settings make no API calls and do not receive a secret agent/nonexistent delegation. */
 class ManualSshVncProvider : ConnectionProvider {
     override suspend fun discover(settings: ProviderSettings, secrets: ProviderSecrets): List<ProviderMachine> {
         throw UnsupportedOperationException("Manual SSH-VNC does not support provider discovery")
+    }
+
+    override suspend fun pause(settings: ProviderSettings, secrets: ProviderSecrets): String {
+        throw UnsupportedOperationException("Manual SSH-VNC has no provider machine to pause")
     }
 
     override suspend fun prepare(settings: ProviderSettings, secrets: ProviderSecrets, forceTokenRefresh: Boolean) = PreparedTunnel(

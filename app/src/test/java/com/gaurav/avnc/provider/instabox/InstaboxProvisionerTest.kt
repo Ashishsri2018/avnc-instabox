@@ -149,6 +149,15 @@ class InstaboxProvisionerTest {
     }
 
     @Test
+    fun pauseRunningMachineSuspendsAndPausedMachineIsNoOp() = runBlocking {
+        val api = FakeApi()
+        val provisioner = provisioner(api, FakeCache(validToken))
+        assertEquals("suspended", provisioner.pauseMachine("test-api-key", "machine-1"))
+        assertEquals("suspended", api.machine.state)
+        assertEquals("suspended", provisioner.pauseMachine("test-api-key", "machine-1"))
+    }
+
+    @Test
     fun cancellationPropagates() : Unit = runBlocking {
         val provisioner = InstaboxProvisioner(FakeApi().apply {
             machine = Machine("machine-1", "Box", "starting")
@@ -228,6 +237,10 @@ private class FakeApi : ProviderApi {
     override suspend fun resumeMachine(apiKey: String, machineId: String): MachineOperation {
         if (machineReads > 0) machine = Machine(machineId, "Box", "resuming")
         return operation("resume")
+    }
+    override suspend fun suspendMachine(apiKey: String, machineId: String): MachineOperation {
+        machine = Machine(machineId, "Box", "suspended")
+        return operation("suspend").copy(machine = machine)
     }
     override suspend fun wakeMachine(apiKey: String, machineId: String): Machine {
         wakes++

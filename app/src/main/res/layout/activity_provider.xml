@@ -28,8 +28,9 @@
                 android:paddingEnd="20dp"
                 android:paddingBottom="8dp"
                 android:text="@string/provider_intro"
-                android:textAppearance="?attr/textAppearanceBodyMedium"
-                android:textColor="?android:attr/textColorSecondary" />
+                android:textAppearance="?attr/textAppearanceBodyLarge"
+                android:textColor="?android:attr/textColorSecondary"
+                android:textSize="15sp" />
 
             <FrameLayout
                 android:layout_width="match_parent"
@@ -53,7 +54,8 @@
                     android:padding="32dp"
                     android:text="@string/provider_empty"
                     android:textAppearance="?attr/textAppearanceBodyLarge"
-                    android:textColor="?android:attr/textColorSecondary" />
+                    android:textColor="?android:attr/textColorSecondary"
+                    android:textSize="16sp" />
             </FrameLayout>
         </LinearLayout>
 

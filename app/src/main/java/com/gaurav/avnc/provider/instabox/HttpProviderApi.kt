@@ -38,6 +38,7 @@ class HttpProviderApi(baseUri: URI,
     override suspend fun getMachine(apiKey: String, machineId: String): Machine = request("GET", machinePath(machineId), apiKey)
     override suspend fun startMachine(apiKey: String, machineId: String): MachineOperation = request("POST", "${machinePath(machineId)}/start", apiKey, null, idempotencyKey())
     override suspend fun resumeMachine(apiKey: String, machineId: String): MachineOperation = request("POST", "${machinePath(machineId)}/resume", apiKey, null, idempotencyKey())
+    override suspend fun suspendMachine(apiKey: String, machineId: String): MachineOperation = request("POST", "${machinePath(machineId)}/suspend", apiKey, null, idempotencyKey())
     override suspend fun wakeMachine(apiKey: String, machineId: String): Machine = request("POST", "${machinePath(machineId)}/wake", apiKey, null, idempotencyKey())
     override suspend fun awaitOperation(apiKey: String, operationId: String): MachineOperation =
             request("GET", "/v1/operations/${encode(operationId)}?wait=25s", apiKey)

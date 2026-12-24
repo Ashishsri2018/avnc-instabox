@@ -56,6 +56,18 @@ class FreestyleProviderTest {
         assertEquals("vm-real-id+root:fixture-token", prepared.username)
     }
     @Test
+    fun pauseRunningVmUsesPauseEndpointAndPausedVmIsNoOp() = runBlocking {
+        val api = FakeFreestyleApi().apply { vm = FreestyleVm("vm-real-id", "running") }
+        val provider = FreestyleProvider({ api }, clock = { 0 }, waiter = {})
+        val settings = ProviderSettings(connector = "freestyle-api", machineId = "vm-real-id", sshHost = "localhost")
+        val secrets = ProviderSecrets(apiKey = "fixture-key")
+        assertEquals("paused", provider.pause(settings, secrets))
+        assertEquals(listOf("pause:vm-real-id"), api.calls)
+        assertEquals("paused", provider.pause(settings, secrets))
+        assertEquals(1, api.calls.count { it == "pause:vm-real-id" })
+    }
+
+    @Test
     fun startingVmIsPolledWithoutCallingStartAgain() = runBlocking {
         val api = FakeFreestyleApi().apply { vm = FreestyleVm("vm-real-id", "starting") }
         val provider = FreestyleProvider({ api }, clock = { 0 }, waiter = { api.vm = api.vm.copy(state = "running") })
@@ -150,6 +162,9 @@ class FakeFreestyleApi : FreestyleApi {
     }
     override suspend fun startVm(key: String, id: String): FreestyleVm {
         calls += "start:$id"; running = true; vm = vm.copy(id = id, state = "running"); return vm
+    }
+    override suspend fun pauseVm(key: String, id: String): FreestyleVm {
+        calls += "pause:$id"; running = false; vm = vm.copy(id = id, state = "paused"); return vm
     }
     override suspend fun createIdentity(key: String): String { calls += "identity"; return "identity-${++createdIdentities}" }
     override suspend fun grantVm(key: String, identityId: String, vmId: String) {

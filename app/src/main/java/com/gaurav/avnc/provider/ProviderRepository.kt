@@ -86,6 +86,11 @@ class ProviderRepository(
         return registry.prepare(stored.settings, stored.secrets, forceTokenRefresh)
     }
 
+    suspend fun pause(id: String): String = withContext(Dispatchers.IO) {
+        val stored = read(id)
+        registry.pause(stored.settings, stored.secrets)
+    }
+
     suspend fun discover(settings: ProviderSettings, secrets: ProviderSecrets) = registry.discover(settings, secrets)
     fun defaults(connector: String) = ProviderRegistry.defaults(connector)
 

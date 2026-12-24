@@ -64,6 +64,7 @@ class ProviderActivity : AppCompatActivity() {
         binding.connections.layoutManager = LinearLayoutManager(this)
         binding.connections.adapter = Adapter(
                 onConnect = { startActivity(createProviderVncIntent(this, it)) },
+                onPause = ::pauseMachine,
                 onEdit = { startActivity(ProviderEditorActivity.intent(this, it)) },
                 onDelete = ::confirmDelete)
         binding.add.contentDescription = getString(R.string.provider_add)
@@ -89,6 +90,21 @@ class ProviderActivity : AppCompatActivity() {
                 }.setNegativeButton(android.R.string.cancel, null).show()
     }
 
+    private fun pauseMachine(id: String) {
+        lifecycleScope.launch {
+            try {
+                Toast.makeText(this@ProviderActivity, R.string.provider_pausing, Toast.LENGTH_SHORT).show()
+                val state = repository.pause(id)
+                Toast.makeText(this@ProviderActivity,
+                        getString(R.string.provider_machine_paused, state), Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (error: Exception) {
+                Toast.makeText(this@ProviderActivity, providerErrorMessage(error), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun confirmDelete(id: String) {
         AlertDialog.Builder(this).setTitle(R.string.provider_delete_title)
                 .setMessage(R.string.provider_delete_message)
@@ -102,8 +118,9 @@ class ProviderActivity : AppCompatActivity() {
                 }.setNegativeButton(android.R.string.cancel, null).show()
     }
 
-    class Adapter(private val onConnect: (String) -> Unit, private val onEdit: (String) -> Unit,
-                  private val onDelete: (String) -> Unit) : RecyclerView.Adapter<Adapter.Holder>() {
+    class Adapter(private val onConnect: (String) -> Unit, private val onPause: (String) -> Unit,
+                  private val onEdit: (String) -> Unit, private val onDelete: (String) -> Unit) :
+            RecyclerView.Adapter<Adapter.Holder>() {
         private var records = emptyList<StoredProvider>()
         fun replace(records: List<StoredProvider>) {
             val previous = this.records
@@ -119,15 +136,22 @@ class ProviderActivity : AppCompatActivity() {
         override fun getItemCount() = records.size
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val item = records[position]
+            val context = holder.itemView.context
             holder.binding.providerName.text = item.settings.label
-            holder.binding.providerSummary.text = listOf(
-                    connectorShortLabel(item.settings.connector),
-                    item.settings.machineId.ifBlank { item.settings.sshHost })
-                    .filter { it.isNotBlank() }
-                    .joinToString(" • ")
+            val type = connectorShortLabel(item.settings.connector)
+            val detail = item.settings.machineId.ifBlank { item.settings.sshHost }
+            holder.binding.providerSummary.text = when {
+                detail.isBlank() -> type
+                item.settings.machineId.isBlank() -> "$type\n" + context.getString(R.string.provider_card_host, detail)
+                else -> "$type\n" + context.getString(R.string.provider_card_machine, detail)
+            }
             holder.binding.connect.setOnClickListener { onConnect(item.settings.id) }
+            val canPause = item.settings.connector != ProviderRegistry.MANUAL &&
+                    item.settings.machineId.isNotBlank()
+            holder.binding.pause.isVisible = canPause
+            holder.binding.pause.setOnClickListener { onPause(item.settings.id) }
             holder.binding.edit.setOnClickListener { onEdit(item.settings.id) }
-            holder.binding.edit.contentDescription = holder.itemView.context.getString(R.string.provider_edit)
+            holder.binding.edit.contentDescription = context.getString(R.string.provider_edit)
             holder.binding.delete.setOnClickListener { onDelete(item.settings.id) }
         }
     }
@@ -505,8 +529,8 @@ private fun View.applySystemBarInsets() {
 }
 
 fun connectorLabel(connector: String) = when (connector) {
-    ProviderRegistry.FREESTYLE -> "Freestyle API (identity + grant + token)"
-    ProviderRegistry.MANUAL -> "Manual/custom SSH-VNC (no API calls)"
+    ProviderRegistry.FREESTYLE -> "Freestyle API"
+    ProviderRegistry.MANUAL -> "Manual SSH-VNC"
     else -> "Instabox-compatible API"
 }
 

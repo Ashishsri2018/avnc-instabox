@@ -106,6 +106,7 @@ interface ProviderApi {
     suspend fun getMachine(apiKey: String, machineId: String): Machine
     suspend fun startMachine(apiKey: String, machineId: String): MachineOperation
     suspend fun resumeMachine(apiKey: String, machineId: String): MachineOperation
+    suspend fun suspendMachine(apiKey: String, machineId: String): MachineOperation
     suspend fun wakeMachine(apiKey: String, machineId: String): Machine
     suspend fun awaitOperation(apiKey: String, operationId: String): MachineOperation
     suspend fun desktop(apiKey: String, machineId: String, action: String, width: Int? = null, height: Int? = null): DesktopStatus
