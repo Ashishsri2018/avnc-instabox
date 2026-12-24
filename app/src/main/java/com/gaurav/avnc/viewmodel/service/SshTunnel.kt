@@ -234,7 +234,7 @@ class SshClient(private val observer: Observer) {
                     throw SshAuthenticationException("SSH token is missing; provision or enter a token before connecting")
                 connection.authenticateWithNone(profile.sshRuntimeToken)
                 if (!connection.isAuthenticationComplete)
-                    throw SshAuthenticationException("SSH token authentication failed or token has expired")
+                    throw SshAuthenticationException("Token authentication failed (rejected or unsupported)")
             }
             else -> throw SshTunnelException("Unknown SSH auth type: ${profile.sshAuthType}")
         }

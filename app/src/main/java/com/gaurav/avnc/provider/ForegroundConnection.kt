@@ -156,7 +156,8 @@ class ForegroundSetupService : Service() {
         private const val CHANNEL_ID = "provider_ssh_lifecycle"
         private val nextRequestId = AtomicLong(1)
         private var instance = WeakReference<ForegroundSetupService>(null)
-        val activeRequests: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+        // The API-23+ gateway needs no API-24-only ConcurrentHashMap.newKeySet().
+        val activeRequests: MutableSet<Long> = java.util.Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
         val pending = ConcurrentHashMap<Long, CompletableDeferred<Unit>>()
 
         fun newRequestId() = nextRequestId.getAndIncrement()

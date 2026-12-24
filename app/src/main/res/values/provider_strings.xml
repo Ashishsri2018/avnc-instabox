@@ -1,57 +1,74 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="provider_connections_title">Provider / SSH tunnels</string>
-    <string name="provider_notification_title">AVNC secure desktop</string>
-    <string name="provider_notification_text">Preparing or using a native SSH/VNC connection</string>
-    <string name="provider_notification_channel">SSH desktop connections</string>
-    <string name="provider_notification_channel_description">Keeps provider-managed native SSH and VNC connections active</string>
-    <string name="provider_intro">Configure an Instabox-compatible API, Freestyle API, or manual SSH/VNC connection. AVNC performs token login and forwarding itself; Termux and SSH shell commands are not used.</string>
-    <string name="provider_add">Add provider connection</string>
-    <string name="provider_empty">No provider connections yet. Add one to get a token, open a native SSH tunnel, and connect to VNC.</string>
-    <string name="provider_edit">Configure provider connection</string>
-    <string name="provider_new">New provider connection</string>
-    <string name="provider_connector">Connector / provider protocol</string>
+<!-- New interface. Use the reviewed English fallback until translations are available. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="provider_connections_title">Cloud / SSH connections</string>
+    <string name="provider_notification_title">SSH-VNC connection active</string>
+    <string name="provider_notification_text">The app is maintaining your native SSH tunnel.</string>
+    <string name="provider_notification_channel">Cloud connections</string>
+    <string name="provider_notification_channel_description">Shows active provider setup and native SSH-VNC connections.</string>
+    <string name="provider_intro">Configure a cloud machine or custom SSH gateway. No Termux or external SSH is used.</string>
+    <string name="provider_add">Add connection</string>
+    <string name="provider_empty">No cloud connections. Add Instabox, Freestyle, or custom SSH-VNC.</string>
+    <string name="provider_edit">Edit</string>
+    <string name="provider_new">Add provider connection</string>
+    <string name="provider_edit_title">Edit provider connection</string>
+    <string name="provider_connector_title">Connection provider</string>
+    <string name="provider_connector">Provider connector</string>
+    <string name="provider_connector_instabox">Instabox-compatible API</string>
+    <string name="provider_connector_freestyle">Freestyle API (identity + grant + token)</string>
+    <string name="provider_connector_manual">Manual/custom SSH-VNC (no API calls)</string>
     <string name="provider_name">Connection name</string>
-    <string name="provider_api_url">HTTPS API base URL</string>
+    <string name="provider_api_url">API base URL (HTTPS)</string>
     <string name="provider_api_key">Provider API key</string>
-    <string name="provider_machine_id">Machine ID (or discover below)</string>
-    <string name="provider_discover">Discover machines</string>
-    <string name="provider_discover_help">Reads only the machine list from the API you enter. Other protocols are not guessed to be compatible.</string>
+    <string name="provider_machine_id">Instabox machine ID / Freestyle VM ID or slug</string>
+    <string name="provider_discover">Discover machine / resolve VM</string>
+    <string name="provider_discover_help">Automatic connections fetch fresh SSH access before connecting. Instabox-compatible APIs also provision the desktop. Freestyle requires VNC to be installed and running already.</string>
+    <string name="provider_protocol_freestyle">Freestyle v5 resolves the server VM ID, creates an identity, grants that VM, and requests a 15-minute token. Identity deletion is best-effort when you disconnect. The VM is never deleted.</string>
+    <string name="provider_protocol_instabox">Instabox-compatible APIs start/resume the machine and install/start the desktop where missing. A normal expiring SSH token is cached encrypted until it needs replacement.</string>
+    <string name="provider_protocol_manual">Manual/custom SSH-VNC makes no provider API calls. The SSH username/password/key stays in encrypted storage; no SSH-agent delegation is implemented.</string>
+    <string name="provider_ssh_gateway">Native SSH and VNC target</string>
     <string name="provider_ssh_host">SSH gateway host</string>
     <string name="provider_ssh_port">SSH gateway port</string>
-    <string name="provider_ssh_auth">SSH authentication</string>
-    <string name="provider_ssh_username">SSH username</string>
-    <string name="provider_ssh_token">SSH token / full token login</string>
+    <string name="provider_ssh_auth">Manual SSH authentication</string>
+    <string name="provider_auth_token">Exact SSH login containing token (none authentication)</string>
+    <string name="provider_auth_password">Password</string>
+    <string name="provider_auth_key">Private key</string>
+    <string name="provider_ssh_username">SSH username, or Freestyle Linux user (default root)</string>
     <string name="provider_ssh_password">SSH password</string>
-    <string name="provider_private_key">Private key (PEM or PKCS#8)</string>
-    <string name="provider_key_pin">SHA256 SSH host-key pin (optional)</string>
-    <string name="provider_key_pin_help">Leave blank to verify a new host key explicitly. A supplied pin is never bypassed.</string>
-    <string name="provider_vnc_host">VNC host inside the machine</string>
-    <string name="provider_vnc_port">VNC port inside the machine</string>
-    <string name="provider_vnc_password">Optional VNC/RFB password</string>
-    <string name="provider_desktop_width">Desktop width</string>
-    <string name="provider_desktop_height">Desktop height</string>
-    <string name="provider_secure_storage">Settings, API keys, passwords, private keys, and cached tokens are stored with Android Keystore encryption on Android 6+. They are excluded from profile exports and Android backup.</string>
-    <string name="provider_freestyle_help">Instabox installs and starts its desktop through its own API. Freestyle creates a temporary identity and a 15-minute SSH token, and requires an existing VNC service in the VM. The app never claims an arbitrary custom API is compatible.</string>
-    <string name="provider_save">Save</string>
-    <string name="provider_save_connect">Save &amp; connect</string>
-    <string name="provider_connect">Connect</string>
-    <string name="provider_delete">Delete</string>
-    <string name="provider_discard">Cancel</string>
-    <string name="provider_saved">Connection saved securely</string>
-    <string name="provider_no_machines">No machines were returned. Check the API key and its permissions.</string>
-    <string name="provider_machine">Machine: %1$s</string>
-    <string name="provider_delete_title">Delete this saved connection?</string>
-    <string name="provider_delete_message">This deletes its local encrypted settings, credentials, and cached SSH token. It does not delete the remote machine or revoke credentials on the provider.</string>
-    <string name="provider_old_android">Protected provider settings require Android 6 or newer. Existing ordinary AVNC connections remain available.</string>
-    <string name="provider_native_ssh_only">No shell command, external SSH app, or VPN/root permission is required.</string>
-    <string-array name="provider_connectors">
-        <item>Instabox-compatible API</item>
-        <item>Manual SSH-VNC (any gateway)</item>
-    </string-array>
-    <string-array name="provider_ssh_authentication">
-        <item>SSH token</item>
-        <item>Password</item>
-        <item>Private key</item>
-    </string-array>
+    <string name="provider_private_key">Private key (PEM text)</string>
+    <string name="provider_foreground_notice">Android 6.0 or later is required. A visible foreground service maintains the connection. Never embed shared provider API keys in the app. The native SSH library opens the tunnel directly, without a shell, sudo, Termux, package installation or remote file mounting.</string>
+    <string name="provider_vnc_host">VNC target host inside the machine</string>
+    <string name="provider_vnc_port">VNC target port (normally 5901)</string>
+    <string name="provider_vnc_password">VNC server password (optional)</string>
+    <string name="provider_host_key_fingerprint">SSH host-key SHA256 pin (optional; otherwise explicit trust)</string>
+    <string name="provider_desktop">Instabox desktop</string>
+    <string name="provider_width">Desktop width</string>
+    <string name="provider_height">Desktop height</string>
+    <string name="provider_save">Save encrypted connection</string>
+    <string name="provider_connect">Save and connect</string>
+    <string name="provider_saved">Encrypted connection saved</string>
+    <string name="provider_deleted">Local connection deleted</string>
+    <string name="provider_delete">Delete local data</string>
+    <string name="provider_delete_title">Delete local connection?</string>
+    <string name="provider_delete_message">API credentials and cached tokens are deleted from this device. The remote machine is not stopped or deleted. An inactive Freestyle identity expires on its own if deletion cannot be requested.</string>
+    <string name="provider_saving">Saving encrypted connection…</string>
+    <string name="provider_discovering">Discovering machine…</string>
+    <string name="provider_no_machines">No machines returned; enter its ID manually.</string>
+    <string name="provider_machine_selected">Machine selected</string>
+    <string name="provider_machine_choice">Select the returned VM/machine ID. Freestyle grants always use the resolved ID.</string>
+    <string name="provider_select_machine">Select a machine</string>
+    <string name="provider_old_android">Encrypted provider credential storage requires Android 6.0 or newer. Normal AVNC profiles remain available.</string>
+    <string name="provider_machine_required">Enter an Instabox machine ID or a Freestyle VM ID/slug.</string>
+    <string name="provider_ssh_host_required">An SSH gateway host is required.</string>
+    <string name="provider_ssh_port_invalid">Enter a valid SSH gateway port.</string>
+    <string name="provider_vnc_host_required">A VNC target host inside the machine is required.</string>
+    <string name="provider_vnc_port_invalid">Enter a valid VNC target port.</string>
+    <string name="provider_desktop_size_invalid">Enter a desktop size from 256 to 8192 pixels.</string>
+    <string name="provider_manual_no_discovery">Manual connections make no API calls.</string>
+    <string name="provider_freestyle_slug_required">Enter a Freestyle VM ID or slug to resolve it.</string>
+    <string name="provider_error">Provider HTTP %1$d</string>
+    <string name="provider_desktop_auto">This connector installs and starts the desktop automatically if needed.</string>
+    <string name="provider_desktop_user">A VNC server must already be running at the target address inside this VM; this connector does not install it.</string>
+    <string name="provider_invalid_number">Enter a valid number.</string>
+    <string name="provider_ssh_token">Manual SSH token / exact username</string>
 </resources>

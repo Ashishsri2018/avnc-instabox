@@ -58,7 +58,8 @@ data class FreestyleLeaseState(
 interface FreestyleLeaseStore {
     suspend fun load(cacheScope: String): FreestyleLeaseState?
     suspend fun save(cacheScope: String, lease: FreestyleLeaseState)
-    suspend fun clear(cacheScope: String)
+    /** An old lease must never remove a newer identity's saved credentials. */
+    suspend fun clear(cacheScope: String, expectedIdentityId: String? = null)
 }
 
 /** Short-lived identity/token bundle whose string representation never discloses its credential fields. */
@@ -70,8 +71,8 @@ class FreestyleIdentityLease internal constructor(
         private val cacheScope: String = "",
     ) : com.gaurav.avnc.provider.ProviderLease {
     override suspend fun revoke() {
-        // Remove resurrection state before best-effort remote revocation; tokens independently expire in 15 minutes.
-        leaseStore?.clear(cacheScope)
+        // Only this lease's own identity is cleared. The token has a short server-side expiry if revocation fails.
+        leaseStore?.clear(cacheScope, identityId)
         api.deleteIdentity(apiKey, identityId)
     }
 }
@@ -99,19 +100,18 @@ class FreestyleProvider(
         require(settings.machineId.isNotBlank()) { "Freestyle VM ID or slug is required" }
         val cacheScope = settings.cacheScope(key)
         val stored = leaseStore?.load(cacheScope)
-        if (stored != null && (forceTokenRefresh || stored.expiryMs <= clock() + REUSE_MARGIN_MS)) {
-            runCatching { FreestyleIdentityLease(api, key, stored.identityId, leaseStore, cacheScope).revoke() }
-            leaseStore.clear(cacheScope)
+        val reusable = stored?.takeIf {
+            !forceTokenRefresh && it.expiryMs > clock() + REUSE_MARGIN_MS
         }
+        // Resolve a slug before creating/revoking an identity. A cached lease belongs only to this resolved VM.
         val vm = awaitRunning(api, key, settings.machineId)
-        if (stored != null) {
-            if (!forceTokenRefresh && stored.vmId == vm.id && stored.expiryMs > clock() + REUSE_MARGIN_MS) {
-                return@withLock prepared(settings, vm.id, stored.token, stored.expiryMs,
-                        FreestyleIdentityLease(api, key, stored.identityId, leaseStore, cacheScope))
-            }
-            // A changed backend VM resolution must never reuse an identity granted to the old VM.
-            runCatching { FreestyleIdentityLease(api, key, stored.identityId, leaseStore, cacheScope).revoke() }
-            leaseStore.clear(cacheScope)
+        if (stored != null && reusable == null) {
+            runCatching { api.deleteIdentity(key, stored.identityId) }
+            leaseStore?.clear(cacheScope, stored.identityId)
+        }
+        if (reusable != null && reusable.vmId == vm.id) {
+            return@withLock prepared(settings, vm.id, reusable.token, reusable.expiryMs,
+                    FreestyleIdentityLease(api, key, reusable.identityId, leaseStore, cacheScope))
         }
         // Slugs are never used in the grant or token login, even if discovery used one.
         val identity = api.createIdentity(key)
@@ -123,7 +123,7 @@ class FreestyleProvider(
             prepared(settings, vm.id, token, expiry,
                     FreestyleIdentityLease(api, key, identity, leaseStore, cacheScope))
         } catch (failure: Throwable) {
-            leaseStore?.clear(cacheScope)
+            leaseStore?.clear(cacheScope, identity)
             val cleanup = runCatching { api.deleteIdentity(key, identity) }
             cleanup.exceptionOrNull()?.let(failure::addSuppressed)
             throw failure

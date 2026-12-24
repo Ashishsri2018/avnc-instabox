@@ -237,7 +237,8 @@ class VncActivity : AppCompatActivity() {
             }
         }
 
-        Log.e(TAG, msg, cause)
+        // Exception messages may contain user JWK material or remote shell output.
+        Log.e(TAG, "Provider startup failed: ${cause::class.qualifiedName}")
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         finish()
     }

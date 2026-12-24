@@ -11,12 +11,13 @@ package com.gaurav.avnc
 import android.app.Application
 import androidx.annotation.Keep
 import androidx.appcompat.app.AppCompatDelegate
+import com.gaurav.avnc.provider.ProviderRepository
 import com.gaurav.avnc.util.AppPreferences
 
 class App : Application() {
 
     /** Constructed only when explicitly used; ordinary AVNC startup does not open a Keystore vault. */
-    val providerRepository by lazy { com.gaurav.avnc.provider.ProviderRepository(this) }
+    val providerRepository by lazy { ProviderRepository(this) }
 
     @Keep
     lateinit var prefs: AppPreferences

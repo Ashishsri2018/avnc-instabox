@@ -62,6 +62,13 @@ class SshTunnelScenario {
         profile.sshPassword = testPassword
     }
 
+    fun setupAuthWithToken(token: String) {
+        profile.sshAuthType = ServerProfile.SSH_AUTH_TOKEN
+        profile.sshUsername = ""  // API/manual secrets are runtime-only for token auth.
+        profile.sshRuntimeToken = token
+        profile.sshHostKeyFingerprint = HOST_FINGERPRINT
+    }
+
     fun setupAuthWithKey(user: String, key: String, keyPassword: String?) {
         val pubKey = PEMDecoder.decode(key.toCharArray(), keyPassword).public
         setupAuthWithKey(user, pubKey, key)

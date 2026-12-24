@@ -8,7 +8,11 @@ import com.gaurav.avnc.provider.ProviderSettings
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlinx.coroutines.CancellationException
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class FreestyleProviderTest {
@@ -51,9 +55,78 @@ class FreestyleProviderTest {
         assertTrue(api.calls.none { it.contains("/desktop") })
         assertEquals("vm-real-id+root:fixture-token", prepared.username)
     }
+    @Test
+    fun persistedLeaseIsReusedAcrossProviderRecreationAndRevokedOnDisconnect() = runBlocking {
+        val api = FakeFreestyleApi().apply { vm = FreestyleVm("vm-real-id", "running") }
+        val store = MemoryFreestyleLeaseStore()
+        val settings = ProviderSettings(connector = "freestyle-api", machineId = "my-slug", sshHost = "localhost")
+        val secrets = ProviderSecrets(apiKey = "fixture-key")
+        val first = FreestyleProvider({ api }, clock = { 0 }, waiter = {}, leaseStore = store).prepare(settings, secrets)
+        val token = first.username
+        val second = FreestyleProvider({ api }, clock = { 30_000 }, waiter = {}, leaseStore = store).prepare(settings, secrets)
+        assertEquals(token, second.username)
+        assertEquals(1, api.calls.count { it == "identity" })
+        assertEquals(listOf("vm:my-slug"), api.calls)
+        second.lease!!.revoke()
+        assertEquals(listOf("identity-1"), api.deletedIdentities)
+        assertNull(store.load("scope"))
+    }
+
+    @Test
+    fun refreshRevokesOldLeaseAndCreatesExactlyOneReplacement() = runBlocking {
+        val api = FakeFreestyleApi().apply { vm = FreestyleVm("vm-real-id", "running") }
+        val store = MemoryFreestyleLeaseStore()
+        val provider = FreestyleProvider({ api }, clock = { 0 }, waiter = {}, leaseStore = store)
+        val settings = ProviderSettings(connector = "freestyle-api", machineId = "vm-real-id", sshHost = "localhost")
+        provider.prepare(settings, ProviderSecrets(apiKey = "fixture-key"))
+        provider.prepare(settings, ProviderSecrets(apiKey = "fixture-key"), forceTokenRefresh = true)
+        assertEquals(listOf("identity-1"), api.deletedIdentities)
+        assertEquals(2, api.calls.count { it == "identity" })
+        assertEquals("identity-2", store.load("scope")?.identityId)
+    }
+
+    @Test
+    fun expiredLeaseIsRevokedBeforeANewIdentityIsCreated() = runBlocking {
+        val api = FakeFreestyleApi().apply { vm = FreestyleVm("vm-real-id", "running") }
+        val store = MemoryFreestyleLeaseStore()
+        val provider = FreestyleProvider({ api }, clock = { 0 }, waiter = {}, leaseStore = store)
+        val settings = ProviderSettings(connector = "freestyle-api", machineId = "vm-real-id", sshHost = "localhost")
+        provider.prepare(settings, ProviderSecrets(apiKey = "fixture-key"))
+        FreestyleProvider({ api }, clock = { 14 * 60_000L }, waiter = {}, leaseStore = store)
+                .prepare(settings, ProviderSecrets(apiKey = "fixture-key"))
+        assertEquals(2, api.calls.count { it == "identity" })
+        assertEquals(listOf("identity-1"), api.deletedIdentities)
+    }
+
+    @Test
+    fun cancellationAfterIssuanceDeletesTheTemporaryIdentityWithoutCachingIt() = runBlocking {
+        val api = FakeFreestyleApi().apply { vm = FreestyleVm("vm-real-id", "running") }
+        val store = object : FreestyleLeaseStore {
+            override suspend fun load(cacheScope: String) = null
+            override suspend fun save(cacheScope: String, lease: FreestyleLeaseState) = throw CancellationException("Synthetic cancellation")
+            override suspend fun clear(cacheScope: String, expectedIdentityId: String?) = Unit
+        }
+        assertFailsWith<CancellationException> {
+            FreestyleProvider({ api }, clock = { 0 }, waiter = {}, leaseStore = store)
+                    .prepare(ProviderSettings(connector = "freestyle-api", machineId = "vm-real-id", sshHost = "localhost"),
+                            ProviderSecrets(apiKey = "fixture-key"))
+        }
+        assertEquals(listOf("identity-1"), api.deletedIdentities)
+    }
+
+    @Test
+    fun oldRevocationCannotClearNewIdentityCache() = runBlocking {
+        val store = MemoryFreestyleLeaseStore()
+        val state = FreestyleLeaseState("identity-2", "vm-real-id", "fixture-token", 10_000)
+        store.save("scope", state)
+        store.clear("scope", expectedIdentityId = "identity-1")
+        assertSame(state, store.load("scope"))
+        store.clear("scope", expectedIdentityId = "identity-2")
+        assertNull(store.load("scope"))
+    }
 }
 
-private class FakeFreestyleApi : FreestyleApi {
+class FakeFreestyleApi : FreestyleApi {
     var vm = FreestyleVm("vm-real-id", "starting")
     var failGrant = false
     val calls = mutableListOf<String>()
@@ -74,4 +147,16 @@ private class FakeFreestyleApi : FreestyleApi {
         calls += "token:$identityId:$expiresAt"; issuedTokens += expiresAt; return "fixture-token"
     }
     override suspend fun deleteIdentity(key: String, identityId: String) { deletedIdentities += identityId }
+}
+
+private class MemoryFreestyleLeaseStore : FreestyleLeaseStore {
+    private val states = mutableMapOf<String, FreestyleLeaseState>()
+    override suspend fun load(cacheScope: String) = states[cacheScope]
+    override suspend fun save(cacheScope: String, lease: FreestyleLeaseState) {
+        states[cacheScope] = lease
+    }
+    override suspend fun clear(cacheScope: String, expectedIdentityId: String?) {
+        if (expectedIdentityId == null || states[cacheScope]?.identityId == expectedIdentityId)
+            states.remove(cacheScope)
+    }
 }

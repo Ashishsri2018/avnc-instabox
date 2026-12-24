@@ -41,7 +41,7 @@ class ProviderConnectionCoordinatorTest {
         val events = mutableListOf<String>()
         val coordinator = ProviderConnectionCoordinator(
                 prepareConnection = { _, _ -> events += "attempt"; throw IOException("synthetic transport failure") },
-                foreground = RecordingForeground(mutableListOf()))
+                foreground = RecordingForeground(events))
         runCatching { coordinator.prepare("provider-id") }
         assertEquals(1, events.size)
     }

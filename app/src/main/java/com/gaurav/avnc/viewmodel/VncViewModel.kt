@@ -271,6 +271,7 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
     fun initProviderConnection(id: String, forceTokenRefresh: Boolean = false) {
         if (state.value != State.Created) return
         require(id.isNotBlank()) { "Provider connection ID is required" }
+        require(android.os.Build.VERSION.SDK_INT >= 23) { "Provider connections require Android 6.0 or newer" }
         providerId = id
         providerPreparationInProgress = true
         providerRetryState = ProviderRetryState(forceTokenRefresh)
@@ -301,7 +302,7 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
         }
     }
 
-    fun disconnectProvider() {
+    internal fun disconnectProvider() {
         providerJob?.cancel()
         providerGateway.release()
     }

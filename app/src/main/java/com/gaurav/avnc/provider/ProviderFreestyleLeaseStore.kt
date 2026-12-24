@@ -26,7 +26,10 @@ class ProviderFreestyleLeaseStore(context: Context) : FreestyleLeaseStore {
         }
     }
 
-    override suspend fun clear(cacheScope: String) {
+    override suspend fun clear(cacheScope: String, expectedIdentityId: String?) = synchronized(store) {
+        val stored = store.getString(key(cacheScope), null)
+                ?.let { json.decodeFromString(FreestyleLeaseState.serializer(), it) }
+        if (expectedIdentityId != null && stored?.identityId != expectedIdentityId) return@synchronized
         check(store.edit().remove(key(cacheScope)).commit()) {
             "Cannot remove encrypted Freestyle lease"
         }

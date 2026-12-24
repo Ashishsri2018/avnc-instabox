@@ -54,7 +54,7 @@ fun startVncActivity(source: Activity, uri: VncUri) {
 }
 
 /** Only the opaque saved-provider ID enters the Intent. Credential-bearing profiles never cross this boundary. */
-fun createProviderVncIntent(context: Context, providerId: String, forceTokenRefresh: Boolean = false): Intent =
+internal fun createProviderVncIntent(context: Context, providerId: String, forceTokenRefresh: Boolean = false): Intent =
         Intent(context, VncActivity::class.java).putExtra(PROVIDER_ID_KEY, providerId)
                 .putExtra(PROVIDER_FORCE_REFRESH_KEY, forceTokenRefresh)
 
