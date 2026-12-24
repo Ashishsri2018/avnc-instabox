@@ -2,6 +2,7 @@
 package com.gaurav.avnc.provider
 
 import android.content.Context
+import android.os.Build
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -9,6 +10,7 @@ import com.gaurav.avnc.SshTunnelScenario
 import com.gaurav.avnc.model.ServerProfile
 import com.trilead.ssh2.Connection
 import com.trilead.ssh2.LocalPortForwarder
+import com.trilead.ssh2.crypto.cipher.BlockCipherFactory
 import org.apache.sshd.server.auth.AbstractUserAuthFactory
 import org.apache.sshd.common.util.buffer.Buffer
 import org.apache.sshd.server.auth.UserAuth
@@ -139,11 +141,18 @@ class NativeTokenTunnelTest {
     private fun openTunnel() {
         val acceptedKeys = mutableListOf<String>()
         val ssh = Connection(profile.sshHost, profile.sshPort)
+        if (Build.VERSION.SDK_INT < 28) {
+            val ciphers = BlockCipherFactory.getDefaultCipherList()
+                    .filter { !it.contains("chacha20") }
+                    .toTypedArray()
+            ssh.setClient2ServerCiphers(ciphers)
+            ssh.setServer2ClientCiphers(ciphers)
+        }
         val connection = try {
             ssh.connect({ hostname, _, keyAlgorithm, serverKey ->
                 val encodedKey = Base64.encodeToString(serverKey, Base64.NO_WRAP)
                 val fingerprint = "SHA256:" + Base64.encodeToString(
-                        MessageDigest.getInstance("SHA-256").digest(serverKey), Base64.NO_WRAP)
+                        MessageDigest.getInstance("SHA-256").digest(serverKey), Base64.NO_WRAP or Base64.NO_PADDING)
                 // This fixture is local-only, so no private key or remote known-hosts file is needed.
                 acceptedKeys += "$hostname $keyAlgorithm $encodedKey"
                 val configured = profile.sshHostKeyFingerprint
