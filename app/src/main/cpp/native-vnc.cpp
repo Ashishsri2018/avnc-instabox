@@ -202,7 +202,58 @@ static rfbBool onHandleCursorPos(rfbClient *client, int x, int y) {
     return TRUE;
 }
 
+static void onGotFrameBufferUpdate(rfbClient *client, int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0)
+        return;
+
+    auto ex = getClientExtension(client);
+
+    LOCK(ex->mutex);
+
+    const int fbWidth = ex->fbRealWidth > 0 ? ex->fbRealWidth : client->width;
+    const int fbHeight = ex->fbRealHeight > 0 ? ex->fbRealHeight : client->height;
+
+    int left = x < 0 ? 0 : x;
+    int top = y < 0 ? 0 : y;
+    int right = x + w > fbWidth ? fbWidth : x + w;
+    int bottom = y + h > fbHeight ? fbHeight : y + h;
+
+    if (left < right && top < bottom) {
+        if (ex->dirtyWidth <= 0 || ex->dirtyHeight <= 0) {
+            ex->dirtyX = left;
+            ex->dirtyY = top;
+            ex->dirtyWidth = right - left;
+            ex->dirtyHeight = bottom - top;
+        } else {
+            const int oldRight = ex->dirtyX + ex->dirtyWidth;
+            const int oldBottom = ex->dirtyY + ex->dirtyHeight;
+            const int newLeft = left < ex->dirtyX ? left : ex->dirtyX;
+            const int newTop = top < ex->dirtyY ? top : ex->dirtyY;
+            const int newRight = right > oldRight ? right : oldRight;
+            const int newBottom = bottom > oldBottom ? bottom : oldBottom;
+            ex->dirtyX = newLeft;
+            ex->dirtyY = newTop;
+            ex->dirtyWidth = newRight - newLeft;
+            ex->dirtyHeight = newBottom - newTop;
+        }
+    }
+
+    UNLOCK(ex->mutex);
+}
+
 static void onFinishedFrameBufferUpdate(rfbClient *client) {
+    auto ex = getClientExtension(client);
+    bool hasPixelUpdates;
+
+    LOCK(ex->mutex);
+    hasPixelUpdates = ex->dirtyWidth > 0 && ex->dirtyHeight > 0;
+    UNLOCK(ex->mutex);
+
+    // Cursor-only and metadata-only updates do not change framebuffer pixels.
+    // Notifying Java here would force a needless texture upload.
+    if (!hasPixelUpdates)
+        return;
+
     auto obj = getManagedClient(client);
     auto env = context.getEnv();
 
@@ -238,10 +289,18 @@ static rfbBool onMallocFrameBuffer(rfbClient *client) {
         if (client->frameBuffer) {
             ex->fbRealWidth = width;
             ex->fbRealHeight = height;
+            ex->dirtyX = 0;
+            ex->dirtyY = 0;
+            ex->dirtyWidth = width;
+            ex->dirtyHeight = height;
             memset(client->frameBuffer, 0, allocSize); //Clear any garbage
         } else {
             ex->fbRealWidth = 0;
             ex->fbRealHeight = 0;
+            ex->dirtyX = 0;
+            ex->dirtyY = 0;
+            ex->dirtyWidth = 0;
+            ex->dirtyHeight = 0;
         }
     }
     UNLOCK(ex->mutex);
@@ -287,6 +346,7 @@ static void setCallbacks(rfbClient *client) {
     client->GotXCutText = onGotXCutTextLatin1;
     client->GotXCutTextUTF8 = onGotXCutTextUTF8;
     client->HandleCursorPos = onHandleCursorPos;
+    client->GotFrameBufferUpdate = onGotFrameBufferUpdate;
     client->FinishedFrameBufferUpdate = onFinishedFrameBufferUpdate;
     client->MallocFrameBuffer = onMallocFrameBuffer;
     client->GotCursorShape = onGotCursorShape;
@@ -564,30 +624,73 @@ Java_com_gaurav_avnc_vnc_VncClient_nativeIsEncrypted(JNIEnv * /*env*/, jobject /
 extern "C"
 JNIEXPORT void JNICALL
 Java_com_gaurav_avnc_vnc_VncClient_nativeUploadFrameTexture(JNIEnv * /*env*/, jobject /*thiz*/,
-                                                            jlong client_ptr) {
+                                                            jlong client_ptr, jboolean force_full) {
     auto client = (rfbClient *) client_ptr;
     auto ex = getClientExtension(client);
     uint8_t *snapshot = nullptr;
+    int fbWidth = 0;
+    int fbHeight = 0;
+    int x = 0;
+    int y = 0;
     int width = 0;
     int height = 0;
+    bool fullUpload = force_full == JNI_TRUE;
 
     LOCK(ex->mutex);
 
-    if (client->frameBuffer && ex->fbRealWidth > 0 && ex->fbRealHeight > 0) {
-        uint64_t required = (uint64_t) ex->fbRealWidth * ex->fbRealHeight * client->format.bitsPerPixel / 8;
-        if (required > 0 && required <= SIZE_MAX) {
-            if (ex->uploadBufferSize < (size_t) required) {
-                auto resized = static_cast<uint8_t *>(realloc(ex->uploadBuffer, (size_t) required));
-                if (resized) {
-                    ex->uploadBuffer = resized;
-                    ex->uploadBufferSize = (size_t) required;
+    const int bytesPerPixel = client->format.bitsPerPixel / 8;
+    if (client->frameBuffer && ex->fbRealWidth > 0 && ex->fbRealHeight > 0 && bytesPerPixel > 0) {
+        fbWidth = ex->fbRealWidth;
+        fbHeight = ex->fbRealHeight;
+
+        if (ex->glUploadWidth != fbWidth || ex->glUploadHeight != fbHeight)
+            fullUpload = true;
+
+        if (fullUpload) {
+            x = 0;
+            y = 0;
+            width = fbWidth;
+            height = fbHeight;
+        } else if (ex->dirtyWidth > 0 && ex->dirtyHeight > 0) {
+            x = ex->dirtyX;
+            y = ex->dirtyY;
+            width = ex->dirtyWidth;
+            height = ex->dirtyHeight;
+        }
+
+        if (width > 0 && height > 0) {
+            const uint64_t required = (uint64_t) width * height * bytesPerPixel;
+            if (required <= SIZE_MAX) {
+                if (ex->uploadBufferSize < (size_t) required) {
+                    auto resized = static_cast<uint8_t *>(realloc(ex->uploadBuffer, (size_t) required));
+                    if (resized) {
+                        ex->uploadBuffer = resized;
+                        ex->uploadBufferSize = (size_t) required;
+                    }
                 }
-            }
-            if (ex->uploadBuffer && ex->uploadBufferSize >= (size_t) required) {
-                memcpy(ex->uploadBuffer, client->frameBuffer, (size_t) required);
-                snapshot = ex->uploadBuffer;
-                width = ex->fbRealWidth;
-                height = ex->fbRealHeight;
+
+                if (ex->uploadBuffer && ex->uploadBufferSize >= (size_t) required) {
+                    if (fullUpload) {
+                        memcpy(ex->uploadBuffer, client->frameBuffer, (size_t) required);
+                    } else {
+                        const size_t srcStride = (size_t) fbWidth * bytesPerPixel;
+                        const size_t dstStride = (size_t) width * bytesPerPixel;
+                        for (int row = 0; row < height; row++) {
+                            const uint8_t *src = client->frameBuffer
+                                                 + (size_t) (y + row) * srcStride
+                                                 + (size_t) x * bytesPerPixel;
+                            memcpy(ex->uploadBuffer + (size_t) row * dstStride, src, dstStride);
+                        }
+                    }
+
+                    ex->dirtyWidth = 0;
+                    ex->dirtyHeight = 0;
+                    if (fullUpload) {
+                        ex->glUploadWidth = fbWidth;
+                        ex->glUploadHeight = fbHeight;
+                    }
+                    snapshot = ex->uploadBuffer;
+                }
             }
         }
     }
@@ -595,15 +698,27 @@ Java_com_gaurav_avnc_vnc_VncClient_nativeUploadFrameTexture(JNIEnv * /*env*/, jo
     UNLOCK(ex->mutex);
 
     if (snapshot) {
-        glTexImage2D(GL_TEXTURE_2D,
-                     0,
-                     GL_RGBA,
-                     width,
-                     height,
-                     0,
-                     GL_RGBA,
-                     GL_UNSIGNED_BYTE,
-                     snapshot);
+        if (fullUpload) {
+            glTexImage2D(GL_TEXTURE_2D,
+                         0,
+                         GL_RGBA,
+                         fbWidth,
+                         fbHeight,
+                         0,
+                         GL_RGBA,
+                         GL_UNSIGNED_BYTE,
+                         snapshot);
+        } else {
+            glTexSubImage2D(GL_TEXTURE_2D,
+                            0,
+                            x,
+                            y,
+                            width,
+                            height,
+                            GL_RGBA,
+                            GL_UNSIGNED_BYTE,
+                            snapshot);
+        }
 
         // Note: snapshot data is actually in 'BGRA' format, instead of 'RGBA'.
         // But OpenGL ES doesn't support that directly. So we use 'GL_RGBA' here, and flip

@@ -107,8 +107,9 @@ class Renderer(val viewModel: VncViewModel) : GLSurfaceView.Renderer {
         frame.updateFbSize(state.fbWidth, state.fbHeight)
         frame.bind(program)
         val version = client.frameBufferVersion
-        if (uploadedClient !== client || uploadedFrameVersion != version) {
-            client.uploadFrameTexture()
+        val forceFull = uploadedClient !== client
+        if (forceFull || uploadedFrameVersion != version) {
+            client.uploadFrameTexture(forceFull)
             uploadedClient = client
             uploadedFrameVersion = version
         }

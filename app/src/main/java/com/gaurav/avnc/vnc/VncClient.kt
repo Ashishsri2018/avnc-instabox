@@ -283,11 +283,13 @@ class VncClient(private val observer: Observer) {
 
 
     /**
-     * Puts framebuffer contents in currently active OpenGL texture.
+     * Puts framebuffer changes in currently active OpenGL texture.
      * Must be called from an OpenGL ES context (i.e. from renderer thread).
+     *
+     * @param forceFull re-upload the entire framebuffer (e.g. after GL surface recreation).
      */
-    fun uploadFrameTexture() = ifConnected {
-        nativeUploadFrameTexture(nativePtr)
+    fun uploadFrameTexture(forceFull: Boolean = false) = ifConnected {
+        nativeUploadFrameTexture(nativePtr, forceFull)
     }
 
     /**
@@ -364,7 +366,7 @@ class VncClient(private val observer: Observer) {
     private external fun nativeGetWidth(clientPtr: Long): Int
     private external fun nativeGetHeight(clientPtr: Long): Int
     private external fun nativeIsEncrypted(clientPtr: Long): Boolean
-    private external fun nativeUploadFrameTexture(clientPtr: Long)
+    private external fun nativeUploadFrameTexture(clientPtr: Long, forceFull: Boolean)
     private external fun nativeUploadCursorTexture(clientPtr: Long)
     private external fun nativeGetLastErrorStr(): String
     private external fun nativeCleanup(clientPtr: Long)

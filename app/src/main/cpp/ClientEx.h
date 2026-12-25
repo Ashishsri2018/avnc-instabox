@@ -37,6 +37,16 @@ struct ClientEx {
     uint8_t *uploadBuffer;
     size_t uploadBufferSize;
 
+    // Bounding box of framebuffer pixels modified since the last texture upload.
+    int dirtyX;
+    int dirtyY;
+    int dirtyWidth;
+    int dirtyHeight;
+
+    // Dimensions of the texture currently allocated by the renderer.
+    int glUploadWidth;
+    int glUploadHeight;
+
     // Desktop resize requested before the server sent its ExtendedDesktopSize metadata.
     int pendingDesktopWidth;
     int pendingDesktopHeight;
@@ -83,6 +93,12 @@ ClientEx *assignClientExtension(rfbClient *client) {
         ex->cursor = nullptr;
         ex->uploadBuffer = nullptr;
         ex->uploadBufferSize = 0;
+        ex->dirtyX = 0;
+        ex->dirtyY = 0;
+        ex->dirtyWidth = 0;
+        ex->dirtyHeight = 0;
+        ex->glUploadWidth = 0;
+        ex->glUploadHeight = 0;
         ex->pendingDesktopWidth = 0;
         ex->pendingDesktopHeight = 0;
         setClientExtension(client, ex);
