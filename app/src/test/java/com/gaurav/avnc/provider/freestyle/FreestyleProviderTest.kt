@@ -123,11 +123,53 @@ class FreestyleProviderTest {
         val store = MemoryFreestyleLeaseStore()
         val provider = FreestyleProvider({ api }, clock = { 0 }, waiter = {}, leaseStore = store)
         val settings = ProviderSettings(connector = "freestyle-api", machineId = "vm-real-id", sshHost = "localhost")
-        provider.prepare(settings, ProviderSecrets(apiKey = "fixture-key"))
+        val first = provider.prepare(settings, ProviderSecrets(apiKey = "fixture-key"))
+        first.lease!!.revoke()
         provider.prepare(settings, ProviderSecrets(apiKey = "fixture-key"), forceTokenRefresh = true)
         assertEquals(listOf("identity-1"), api.deletedIdentities)
         assertEquals(2, api.calls.count { it == "identity" })
         assertEquals("identity-2", store.singleLease()?.identityId)
+    }
+
+    @Test
+    fun concurrentSessionsUseIndependentLeasesWithIsolatedReleases() = runBlocking {
+        val api = FakeFreestyleApi().apply { vm = FreestyleVm("vm-real-id", "running") }
+        val store = MemoryFreestyleLeaseStore()
+        val provider = FreestyleProvider({ api }, clock = { 0 }, waiter = {}, leaseStore = store)
+        val settings = ProviderSettings(connector = "freestyle-api", apiBaseUrl = "https://api.freestyle.sh",
+                machineId = "vm-real-id", sshHost = "localhost")
+        val secrets = ProviderSecrets(apiKey = "fixture-key")
+        val first = provider.prepare(settings, secrets)
+        val second = provider.prepare(settings, secrets)
+        assertEquals(listOf("identity-1", "identity-2"), api.issuedIdentityIds)
+        assertEquals("identity-2", store.singleLease()?.identityId)
+        first.lease!!.revoke()
+        assertEquals(listOf("identity-1"), api.deletedIdentities)
+        assertEquals("identity-2", store.singleLease()?.identityId)
+        second.lease!!.revoke()
+        assertEquals(listOf("identity-1", "identity-2"), api.deletedIdentities)
+        assertNull(store.singleLease())
+    }
+
+    @Test
+    fun forcedRefreshDoesNotRevokeIdentityActiveInAnotherSession() = runBlocking {
+        val api = FakeFreestyleApi().apply { vm = FreestyleVm("vm-real-id", "running") }
+        val store = MemoryFreestyleLeaseStore()
+        val provider = FreestyleProvider({ api }, clock = { 0 }, waiter = {}, leaseStore = store)
+        val settings = ProviderSettings(connector = "freestyle-api", apiBaseUrl = "https://api.freestyle.sh",
+                machineId = "vm-real-id", sshHost = "localhost")
+        val secrets = ProviderSecrets(apiKey = "fixture-key")
+        val first = provider.prepare(settings, secrets)
+        val second = provider.prepare(settings, secrets, forceTokenRefresh = true)
+        assertEquals(listOf("identity-1", "identity-2"), api.issuedIdentityIds)
+        assertTrue(api.deletedIdentities.isEmpty())
+        assertEquals("identity-2", store.singleLease()?.identityId)
+        first.lease!!.revoke()
+        assertEquals(listOf("identity-1"), api.deletedIdentities)
+        assertEquals("identity-2", store.singleLease()?.identityId)
+        second.lease!!.revoke()
+        assertEquals(listOf("identity-1", "identity-2"), api.deletedIdentities)
+        assertNull(store.singleLease())
     }
 
     @Test
@@ -192,6 +234,7 @@ class FakeFreestyleApi : FreestyleApi {
     var failGrant = false
     val calls = mutableListOf<String>()
     val issuedTokens = mutableListOf<String>()
+    val issuedIdentityIds = mutableListOf<String>()
     val deletedIdentities = mutableListOf<String>()
     var createdIdentities = 0
     var running = false
@@ -211,7 +254,8 @@ class FakeFreestyleApi : FreestyleApi {
         calls += "grant:$identityId:$vmId"
     }
     override suspend fun issueToken(key: String, identityId: String, expiresAt: String): String {
-        calls += "token:$identityId:$expiresAt"; issuedTokens += expiresAt; return "fixture-token"
+        calls += "token:$identityId:$expiresAt"; issuedTokens += expiresAt; issuedIdentityIds += identityId
+        return "fixture-token"
     }
     override suspend fun deleteIdentity(key: String, identityId: String) { deletedIdentities += identityId }
 }

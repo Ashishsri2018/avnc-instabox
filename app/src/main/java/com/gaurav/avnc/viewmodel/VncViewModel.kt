@@ -583,8 +583,8 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
         val id = providerId ?: return
         providerJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                // Let RemoteSession finish and release its old SSH socket before constructing a new client.
-                delay(if (action == ProviderRetryAction.REFRESH_CREDENTIAL) 500 else 1_000)
+                // Provider replacement cannot start until the previous receiver has cleaned up its native clients.
+                session.awaitStopped()
                 val prepared = if (action == ProviderRetryAction.REFRESH_CREDENTIAL)
                     providerGateway.prepare(id, forceTokenRefresh = true) else null
                 withContext(Dispatchers.Main) {

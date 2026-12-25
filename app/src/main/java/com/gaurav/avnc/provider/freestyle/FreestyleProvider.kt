@@ -70,16 +70,11 @@ interface FreestyleLeaseStore {
 
 /** Short-lived identity/token bundle whose string representation never discloses its credential fields. */
 class FreestyleIdentityLease internal constructor(
-        private val api: FreestyleApi,
-        private val apiKey: String,
-        private val identityId: String,
-        private val leaseStore: FreestyleLeaseStore? = null,
-        private val cacheScope: String = "",
+        private val revokeAction: suspend () -> Unit,
     ) : com.gaurav.avnc.provider.ProviderLease {
     override suspend fun revoke() {
         // Only this lease's own identity is cleared. The token has a short server-side expiry if revocation fails.
-        leaseStore?.clear(cacheScope, identityId)
-        api.deleteIdentity(apiKey, identityId)
+        revokeAction()
     }
 }
 
@@ -90,7 +85,10 @@ class FreestyleProvider(
         private val vmDeadlineMs: Long = 180_000,
         private val leaseStore: FreestyleLeaseStore? = null,
 ) {
+    private data class ActiveIdentity(val cacheScope: String, val identityId: String)
+
     private val mutex = Mutex()
+    private val activeIdentities = mutableSetOf<ActiveIdentity>()
 
     suspend fun discover(settings: ProviderSettings, secrets: ProviderSecrets): List<ProviderMachine> {
         val vm = api(settings).getVm(key(secrets), settings.machineId)
@@ -106,19 +104,24 @@ class FreestyleProvider(
         require(settings.machineId.isNotBlank()) { "Freestyle VM ID or slug is required" }
         val cacheScope = settings.cacheScope(key)
         val stored = leaseStore?.load(cacheScope)
+        val storedActive = stored != null &&
+                ActiveIdentity(cacheScope, stored.identityId) in activeIdentities
         val reusable = stored?.takeIf {
-            !forceTokenRefresh && it.expiryMs > clock() + REUSE_MARGIN_MS
+            !forceTokenRefresh && !storedActive && it.expiryMs > clock() + REUSE_MARGIN_MS
         }
         // Resolve a slug before creating/revoking an identity. A cached lease belongs only to this resolved VM.
         val vm = awaitRunning(api, key, settings.machineId)
-        if (stored != null && (forceTokenRefresh || reusable == null || reusable.vmId != vm.id)) {
+        if (stored != null && !storedActive &&
+                (forceTokenRefresh || reusable == null || reusable.vmId != vm.id)) {
             runCatching { api.deleteIdentity(key, stored.identityId) }
             leaseStore?.clear(cacheScope, stored.identityId)
         }
         if (reusable != null && reusable.vmId == vm.id) {
-            return@withLock prepared(settings, vm.id, reusable.token, reusable.expiryMs,
-                    FreestyleIdentityLease(api, key, reusable.identityId, leaseStore, cacheScope),
+            val tunnel = prepared(settings, vm.id, reusable.token, reusable.expiryMs,
+                    lease(api, key, cacheScope, reusable.identityId),
                     secrets.vncPassword.orEmpty())
+            activeIdentities += ActiveIdentity(cacheScope, reusable.identityId)
+            return@withLock tunnel
         }
         // Slugs are never used in the grant or token login, even if discovery used one.
         val identity = api.createIdentity(key)
@@ -127,9 +130,11 @@ class FreestyleProvider(
             val expiry = clock() + TOKEN_TTL_MS
             val token = api.issueToken(key, identity, rfc3339(expiry))
             leaseStore?.save(cacheScope, FreestyleLeaseState(identity, vm.id, token, expiry))
-            prepared(settings, vm.id, token, expiry,
-                    FreestyleIdentityLease(api, key, identity, leaseStore, cacheScope),
+            val tunnel = prepared(settings, vm.id, token, expiry,
+                    lease(api, key, cacheScope, identity),
                     secrets.vncPassword.orEmpty())
+            activeIdentities += ActiveIdentity(cacheScope, identity)
+            tunnel
         } catch (failure: Throwable) {
             // Revoke a just-created identity even if app/activity cancellation reached this coroutine.
             // The remote token's bounded lifetime remains the fallback for process death/network loss.
@@ -160,17 +165,32 @@ class FreestyleProvider(
     }
 
     /** Best-effort revocation of a persisted lease when the saved provider is replaced or deleted. */
-    suspend fun revokeStoredLease(settings: ProviderSettings, secrets: ProviderSecrets): Unit = mutex.withLock {
-        val store = leaseStore ?: return@withLock
+    suspend fun revokeStoredLease(settings: ProviderSettings, secrets: ProviderSecrets) {
+        val store = leaseStore ?: return
         val key = secrets.apiKey.orEmpty()
         val scope = settings.cacheScope(key)
-        val stored = store.load(scope)
-        if (stored == null) {
-            store.clear(scope)
-            return@withLock
+        val identity = mutex.withLock {
+            val stored = store.load(scope)
+            if (stored == null) {
+                store.clear(scope)
+                return@withLock null
+            }
+            activeIdentities.remove(ActiveIdentity(scope, stored.identityId))
+            store.clear(scope, stored.identityId)
+            stored.identityId.takeIf { key.isNotBlank() }
         }
-        store.clear(scope, stored.identityId)
-        if (key.isNotBlank()) runCatching { api(settings).deleteIdentity(key, stored.identityId) }
+        if (identity != null) runCatching { api(settings).deleteIdentity(key, identity) }
+    }
+
+    private fun lease(api: FreestyleApi, key: String, cacheScope: String, identityId: String) =
+            FreestyleIdentityLease { releaseIdentity(api, key, cacheScope, identityId) }
+
+    private suspend fun releaseIdentity(api: FreestyleApi, key: String, cacheScope: String, identityId: String) {
+        mutex.withLock {
+            activeIdentities.remove(ActiveIdentity(cacheScope, identityId))
+            leaseStore?.clear(cacheScope, identityId)
+        }
+        api.deleteIdentity(key, identityId)
     }
 
     private fun prepared(settings: ProviderSettings, vmId: String, token: String, expiry: Long,

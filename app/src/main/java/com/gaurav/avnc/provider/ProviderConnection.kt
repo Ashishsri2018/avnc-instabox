@@ -4,6 +4,7 @@
 package com.gaurav.avnc.provider
 
 import android.content.Context
+import com.gaurav.avnc.App
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,7 +19,9 @@ interface ProviderGateway {
 }
 
 class AndroidProviderGateway(private val context: Context) : ProviderGateway {
-    private val repository by lazy { ProviderRepository(context) }
+    private val repository by lazy {
+        (context.applicationContext as? App)?.providerRepository ?: ProviderRepository(context)
+    }
     private var requestId: Long? = null
     private var lease: ProviderLease? = null
     private val leaseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

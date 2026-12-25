@@ -135,6 +135,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:inputType="textPassword"
+                                android:saveEnabled="false"
                                 android:singleLine="true" />
                         </com.google.android.material.textfield.TextInputLayout>
 
@@ -296,6 +297,7 @@
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     android:inputType="textPassword"
+                                    android:saveEnabled="false"
                                     android:singleLine="true" />
                             </com.google.android.material.textfield.TextInputLayout>
 
@@ -313,6 +315,7 @@
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     android:inputType="textPassword"
+                                    android:saveEnabled="false"
                                     android:singleLine="true" />
                             </com.google.android.material.textfield.TextInputLayout>
 
@@ -331,7 +334,8 @@
                                     android:layout_height="wrap_content"
                                     android:gravity="top|start"
                                     android:inputType="textPassword|textMultiLine|textNoSuggestions"
-                                    android:minLines="3" />
+                                    android:minLines="3"
+                                    android:saveEnabled="false" />
                             </com.google.android.material.textfield.TextInputLayout>
 
                             <TextView
@@ -387,6 +391,7 @@
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     android:inputType="textPassword"
+                                    android:saveEnabled="false"
                                     android:singleLine="true" />
                             </com.google.android.material.textfield.TextInputLayout>
 

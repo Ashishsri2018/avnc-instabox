@@ -13,6 +13,7 @@ import com.gaurav.avnc.model.ServerProfile
 import com.gaurav.avnc.util.broadcastWoLPackets
 import com.gaurav.avnc.viewmodel.service.SshClient
 import com.gaurav.avnc.vnc.VncClient
+import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -25,7 +26,17 @@ import kotlin.concurrent.thread
  * It can be stopped by calling [stop]. It will be automatically stopped when
  * remote server closes the connection  or an error occurs.
  */
-class RemoteSession(private val observer: Observer) {
+class RemoteSession internal constructor(
+        private val observer: Observer,
+        private val connectionFactory: (() -> SessionConnection)?,
+        private val logger: ((String, Throwable?) -> Unit)?,
+) {
+    constructor(observer: Observer) : this(observer, null, null)
+
+    internal interface SessionConnection {
+        fun connect(profile: ServerProfile, stopRequested: () -> Boolean)
+        fun cleanup()
+    }
 
     interface Observer : VncClient.Observer, SshClient.Observer {
         fun onConnecting()
@@ -43,7 +54,9 @@ class RemoteSession(private val observer: Observer) {
     private var vncClient: VncClient? = null
     private var sshClient: SshClient? = null
     private var messenger: Messenger? = null
+    private var testConnection: SessionConnection? = null
     private var sessionThread: Thread? = null
+    private var sessionStopped: CompletableDeferred<Unit>? = null
 
     @Volatile
     private var stopRequested = false
@@ -59,7 +72,11 @@ class RemoteSession(private val observer: Observer) {
 
         log("Requesting session start")
         stopRequested = false
-        sessionThread = startSession(profile)
+        val stopped = CompletableDeferred<Unit>()
+        sessionStopped = stopped
+        val receiver = startSession(profile, stopped)
+        sessionThread = receiver
+        receiver.start()
     }
 
     @Synchronized
@@ -71,25 +88,57 @@ class RemoteSession(private val observer: Observer) {
         stopRequested = true
     }
 
+    suspend fun awaitStopped() {
+        val stopped = synchronized(this) {
+            if (sessionThread?.isAlive == true) sessionStopped else null
+        }
+        stopped?.await()
+    }
+
 
     /******************************************************************************************/
 
-    private fun startSession(profile: ServerProfile): Thread {
-        return thread(name = tag) {
-            log("Session started")
+    private fun startSession(profile: ServerProfile, stopped: CompletableDeferred<Unit>): Thread {
+        return thread(start = false, name = tag) {
+            try {
+                log("Session started")
+                val result = runCatching { startConnection(profile) }
+                runCatching {
+                    result.onFailure {
+                        if (!stopRequested) {
+                            logE("Connection error", it)
+                            observer.onConnectionError(it)
+                        }
+                    }
+                }.onFailure { log("Error handling connection error: $it") }
 
-            runCatching {
-                startConnection(profile)
-            }.let {
-                handleConnectionEnd(it)
+                runCatching { stopSession() }.onFailure { log("Error stopping session: $it") }
+
+                log("Disconnected from server")
+                runCatching { observer.onDisconnected() }.onFailure { log("Error handling connection end: $it") }
+            } catch (error: Throwable) {
+                log("Error ending session: $error")
+            } finally {
+                synchronized(this@RemoteSession) {
+                    if (sessionThread === Thread.currentThread()) {
+                        sessionThread = null
+                        sessionStopped = null
+                    }
+                }
+                stopped.complete(Unit)
             }
-
-            stopSession()
         }
     }
 
 
     private fun startConnection(profile: ServerProfile) {
+        val factory = connectionFactory
+        if (factory != null) {
+            val connection = factory()
+            testConnection = connection
+            connection.connect(profile) { stopRequested }
+            return
+        }
         log("Preparing clients")
         vncClient = VncClient(observer)
         sshClient = SshClient(observer)
@@ -131,6 +180,13 @@ class RemoteSession(private val observer: Observer) {
     }
 
     private fun stopSession() {
+        val connection = testConnection
+        if (connectionFactory != null) {
+            testConnection = null
+            connection?.cleanup()
+            log("Session stopped")
+            return
+        }
         messenger?.shutdown()
         vncClient?.cleanup()
         sshClient?.close()
@@ -167,25 +223,15 @@ class RemoteSession(private val observer: Observer) {
                 }
     }
 
-    private fun handleConnectionEnd(result: Result<Unit>) {
-        runCatching {
-            result.onFailure {
-                if (!stopRequested) {
-                    logE("Connection error", it)
-                    observer.onConnectionError(it)
-                }
-            }
-
-            log("Disconnected from server")
-            observer.onDisconnected()
-
-        }.onFailure {
-            log("Error handling connection end: $it")
-        }
+    private fun log(msg: String) {
+        val sink = logger
+        if (sink != null) sink(msg, null) else Log.i(tag, msg)
     }
 
-    private fun log(msg: String) = Log.i(tag, msg)
-    private fun logE(msg: String, e: Throwable?) = Log.e(tag, msg, e)
+    private fun logE(msg: String, e: Throwable?) {
+        val sink = logger
+        if (sink != null) sink(msg, e) else Log.e(tag, msg, e)
+    }
 
     companion object {
         private val sessionCounter = AtomicInteger(0)

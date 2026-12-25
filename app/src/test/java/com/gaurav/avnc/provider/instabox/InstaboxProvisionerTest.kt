@@ -158,6 +158,59 @@ class InstaboxProvisionerTest {
     }
 
     @Test
+    fun pauseConflictWithOperationIdFollowsThatOperation() = runBlocking {
+        val api = FakeApi().apply {
+            machine = Machine("machine-1", "Box", "running")
+            suspendConflictIds += "op-existing"
+            awaitResult = {
+                MachineOperation("op-existing", "machine-1", "suspend", "succeeded",
+                        machine = Machine("machine-1", "Box", "suspended"))
+            }
+        }
+        val result = provisioner(api, FakeCache(validToken)).pauseMachine("test-api-key", "machine-1")
+        assertEquals("suspended", result)
+        assertEquals(1, api.suspendAttempts)
+        assertEquals(1, api.operationReads)
+        assertEquals("running", api.machine.state)
+    }
+
+    @Test
+    fun pauseConflictWithoutOperationIdWaitsAndObservesSettledState() = runBlocking {
+        var now = 0L
+        val delays = mutableListOf<Long>()
+        val api = FakeApi().apply {
+            machines += listOf(Machine("machine-1", "Box", "running"),
+                    Machine("machine-1", "Box", "suspending"),
+                    Machine("machine-1", "Box", "suspended"))
+            suspendConflictIds += null
+        }
+        val provisioner = InstaboxProvisioner(api, FakeCache(validToken),
+                ConnectionPolicy(pollIntervalMs = 5), clock = { now }, waiter = { delays += it; now += it })
+        assertEquals("suspended", provisioner.pauseMachine("test-api-key", "machine-1"))
+        assertEquals(1, api.suspendAttempts)
+        assertEquals(3, api.machineReads)
+        assertEquals(listOf(5L, 10L), delays)
+    }
+
+    @Test
+    fun unresolvedPauseConflictWithoutOperationIdTimesOut() = runBlocking {
+        var now = 0L
+        val api = FakeApi().apply {
+            machine = Machine("machine-1", "Box", "running")
+            suspendConflictWithoutId = true
+        }
+        val provisioner = InstaboxProvisioner(api, FakeCache(validToken),
+                ConnectionPolicy(machineDeadlineMs = 5, pollIntervalMs = 2),
+                clock = { now }, waiter = { now += it })
+        assertFailsWith<java.net.SocketTimeoutException> {
+            provisioner.pauseMachine("test-api-key", "machine-1")
+        }
+        assertTrue(now <= 5)
+        assertTrue(api.suspendAttempts >= 1)
+        assertEquals("running", api.machine.state)
+    }
+
+    @Test
     fun cancellationPropagates() : Unit = runBlocking {
         val provisioner = InstaboxProvisioner(FakeApi().apply {
             machine = Machine("machine-1", "Box", "starting")
@@ -242,6 +295,9 @@ private class FakeApi : ProviderApi {
     var awaitResult: (() -> MachineOperation)? = null
     var wakes = 0
     var machinesStarted = 0
+    var suspendAttempts = 0
+    val suspendConflictIds = mutableListOf<String?>()
+    var suspendConflictWithoutId = false
     var tokensCreated = 0
     var desktopInstalls = 0
     var desktopStarts = 0
@@ -276,6 +332,12 @@ private class FakeApi : ProviderApi {
         return operation("resume")
     }
     override suspend fun suspendMachine(apiKey: String, machineId: String): MachineOperation {
+        suspendAttempts++
+        if (suspendConflictWithoutId || suspendConflictIds.isNotEmpty()) {
+            val operationId = if (suspendConflictIds.isNotEmpty()) suspendConflictIds.removeAt(0) else null
+            throw InstaboxException(409, InstaboxError(code = "operation_conflict",
+                    message = "Synthetic conflict", operationId = operationId))
+        }
         machine = Machine(machineId, "Box", "suspended")
         return operation("suspend").copy(machine = machine)
     }

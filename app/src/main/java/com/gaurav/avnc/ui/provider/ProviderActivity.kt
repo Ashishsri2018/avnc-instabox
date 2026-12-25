@@ -16,10 +16,12 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -164,6 +166,7 @@ class ProviderActivity : AppCompatActivity() {
 class ProviderEditorActivity : AppCompatActivity() {
     private lateinit var repository: ProviderRepository
     private lateinit var binding: ActivityProviderEditorBinding
+    private val formState: ProviderEditorViewModel by viewModels()
     private var id: String? = null
     private val inputs = linkedMapOf<String, EditText>()
     private val connectors = listOf(ProviderRegistry.INSTABOX_COMPATIBLE, ProviderRegistry.FREESTYLE, ProviderRegistry.MANUAL)
@@ -201,11 +204,19 @@ class ProviderEditorActivity : AppCompatActivity() {
         } else if (id == null) {
             loaded = true
         }
-        if (id != null && !loaded) loadExisting()
+        when {
+            id != null && !loaded -> loadExisting()
+            formState.draftCaptured -> restoreSecretDrafts()
+            id != null && savedInstanceState != null -> loadStoredSecrets()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        if (!loading) {
+            SECRET_KEYS.forEach { key -> formState.secrets[key] = inputs[key]?.text?.toString().orEmpty() }
+            formState.draftCaptured = true
+        }
         outState.putInt(KEY_CONNECTOR, selectedConnectorIndex)
         outState.putInt(KEY_AUTH, selectedAuthIndex)
         outState.putBoolean(KEY_ADVANCED, advancedExpanded)
@@ -229,6 +240,37 @@ class ProviderEditorActivity : AppCompatActivity() {
                 if (!isFinishing) setControlsEnabled(!busy)
             }
         }
+    }
+
+    private fun loadStoredSecrets() {
+        val providerId = id ?: return
+        loading = true
+        setControlsEnabled(false)
+        lifecycleScope.launch {
+            try {
+                val saved = repository.read(providerId)
+                if (saved.settings.connector == selectedConnector()) {
+                    applySecrets(saved.secrets)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (error: Exception) { setError(providerErrorMessage(error)) }
+            finally {
+                loading = false
+                if (!isFinishing) setControlsEnabled(!busy)
+            }
+        }
+    }
+
+    private fun restoreSecretDrafts() {
+        SECRET_KEYS.forEach { key -> inputs[key]?.setText(formState.secrets[key].orEmpty()) }
+    }
+
+    private fun applySecrets(secrets: ProviderSecrets) {
+        binding.apiKeyInput.setText(secrets.apiKey.orEmpty())
+        binding.tokenInput.setText(secrets.token.orEmpty())
+        binding.sshPasswordInput.setText(secrets.sshPassword.orEmpty())
+        binding.privateKeyInput.setText(secrets.privateKey.orEmpty())
+        binding.vncPasswordInput.setText(secrets.vncPassword.orEmpty())
     }
 
     private fun setupForm(settings: ProviderSettings) {
@@ -308,14 +350,13 @@ class ProviderEditorActivity : AppCompatActivity() {
         binding.authInput.setText(authLabel(authModes[selectedAuthIndex]), false)
         val values = mapOf(
                 "label" to settings.label, "apiBaseUrl" to settings.apiBaseUrl,
-                "apiKey" to savedSecrets.apiKey.orEmpty(), "machineId" to settings.machineId,
-                "sshHost" to settings.sshHost, "sshPort" to settings.sshPort.toString(),
-                "sshUsername" to settings.sshUsername, "token" to savedSecrets.token.orEmpty(),
-                "sshPassword" to savedSecrets.sshPassword.orEmpty(), "privateKey" to savedSecrets.privateKey.orEmpty(),
-                "vncPassword" to savedSecrets.vncPassword.orEmpty(), "hostKeyFingerprint" to settings.hostKeyFingerprint,
+                "machineId" to settings.machineId, "sshHost" to settings.sshHost,
+                "sshPort" to settings.sshPort.toString(), "sshUsername" to settings.sshUsername,
+                "hostKeyFingerprint" to settings.hostKeyFingerprint,
                 "vncHost" to settings.vncHost, "vncPort" to settings.vncPort.toString(),
                 "width" to settings.width.toString(), "height" to settings.height.toString())
         values.forEach { (key, value) -> inputs[key]?.setText(value) }
+        applySecrets(savedSecrets)
         binding.imageQualitySeek.progress = settings.imageQuality.coerceIn(0, 9)
         binding.rawEncodingCheck.isChecked = settings.useRawEncoding
         updateQualityControls()
@@ -562,11 +603,17 @@ class ProviderEditorActivity : AppCompatActivity() {
         private const val KEY_AUTH = "editor_auth"
         private const val KEY_ADVANCED = "editor_advanced"
         private const val KEY_LOADED = "editor_loaded"
+        private val SECRET_KEYS = listOf("apiKey", "token", "sshPassword", "privateKey", "vncPassword")
         fun intent(activity: AppCompatActivity, id: String? = null, connector: String? = null,
                    sshHost: String? = null) = android.content.Intent(activity, ProviderEditorActivity::class.java)
                 .putExtra(EXTRA_ID, id).putExtra(EXTRA_CONNECTOR, connector)
                 .putExtra(EXTRA_SSH_HOST, sshHost)
     }
+}
+
+class ProviderEditorViewModel : ViewModel() {
+    val secrets = mutableMapOf<String, String>()
+    var draftCaptured = false
 }
 
 private val providerStorageSupported get() = Build.VERSION.SDK_INT >= 23
