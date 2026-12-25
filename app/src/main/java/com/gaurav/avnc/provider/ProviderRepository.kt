@@ -111,7 +111,15 @@ class ProviderRepository(
     suspend fun discover(settings: ProviderSettings, secrets: ProviderSecrets) = registry.discover(settings, secrets)
     fun defaults(connector: String) = ProviderRegistry.defaults(connector)
 
-    private fun readAll(): List<StoredProvider> = readIds().map { decode(store.getString("provider-$it", null)) }
+    private fun readAll(): List<StoredProvider> = readIds().mapNotNull { id ->
+        val raw = store.getString("provider-$id", null) ?: return@mapNotNull null
+        try {
+            decode(raw)
+        } catch (_: Exception) {
+            // A single undecryptable/corrupt legacy record must not hide every valid saved connection.
+            null
+        }
+    }
     private fun readIds(): List<String> = store.getString("provider-ids", "").orEmpty()
             .split(',').filter(String::isNotBlank).distinct()
     private fun decode(raw: String?): StoredProvider = try {

@@ -14,6 +14,7 @@ import com.gaurav.avnc.provider.endpoint
 import com.gaurav.avnc.provider.cacheScope
 import com.gaurav.avnc.provider.instabox.ProviderProtocolApi
 import com.gaurav.avnc.provider.instabox.ProviderHttpException
+import com.gaurav.avnc.provider.instabox.InstaboxTransportException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -157,9 +158,15 @@ class FreestyleProvider(
             waitFor(START_POLL_INTERVAL_MS, deadline, "Freestyle VM did not become ready to pause")
             vm = retryingRead(deadline) { api.getVm(key, vm.id) }
         }
+        if (vm.state == "paused" || vm.state == "stopped") return@withLock vm.state
+        if (vm.state != "running") throw IOException("Freestyle VM cannot be paused while it is ${vm.state}")
+        vm = api.pauseVm(key, vm.id)
+        while (vm.state == "pausing" || vm.state == "running" || vm.state == "starting") {
+            waitFor(START_POLL_INTERVAL_MS, deadline, "Freestyle VM did not become paused")
+            vm = retryingRead(deadline) { api.getVm(key, vm.id) }
+        }
         when (vm.state) {
-            "paused", "stopped" -> vm.state
-            "running" -> api.pauseVm(key, vm.id).state
+            "paused", "stopped" -> return@withLock vm.state
             else -> throw IOException("Freestyle VM cannot be paused while it is ${vm.state}")
         }
     }
@@ -256,7 +263,7 @@ class FreestyleProvider(
     private suspend fun <T> retryingRead(deadline: Long, action: suspend () -> T): T {
         var attempt = 0
         while (true) {
-            try {
+            val retryDelayMs = try {
                 return action()
             } catch (error: com.gaurav.avnc.provider.instabox.InstaboxException) {
                 if (!isRetryable(error)) throw error
@@ -264,9 +271,14 @@ class FreestyleProvider(
                 val fallbackMs = (START_POLL_INTERVAL_MS * (1L shl attempt.coerceAtMost(3)))
                         .coerceAtMost(MAX_START_POLL_INTERVAL_MS)
                 attempt++
-                waitFor((retryAfterMs ?: fallbackMs).coerceAtLeast(MIN_RETRY_DELAY_MS), deadline,
-                        "Freestyle VM remained unavailable")
+                (retryAfterMs ?: fallbackMs).coerceAtLeast(MIN_RETRY_DELAY_MS)
+            } catch (_: InstaboxTransportException) {
+                val fallbackMs = (START_POLL_INTERVAL_MS * (1L shl attempt.coerceAtMost(3)))
+                        .coerceAtMost(MAX_START_POLL_INTERVAL_MS)
+                attempt++
+                fallbackMs.coerceAtLeast(MIN_RETRY_DELAY_MS)
             }
+            waitFor(retryDelayMs, deadline, "Freestyle VM remained unavailable")
         }
     }
 

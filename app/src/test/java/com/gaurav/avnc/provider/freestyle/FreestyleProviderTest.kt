@@ -5,6 +5,7 @@ package com.gaurav.avnc.provider.freestyle
 
 import com.gaurav.avnc.provider.ProviderSecrets
 import com.gaurav.avnc.provider.ProviderSettings
+import com.gaurav.avnc.provider.instabox.InstaboxTransportException
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -14,6 +15,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import java.io.IOException
 
 class FreestyleProviderTest {
     @Test
@@ -88,6 +90,37 @@ class FreestyleProviderTest {
         assertEquals(listOf("pause:vm-real-id"), api.calls)
         assertEquals("paused", provider.pause(settings, secrets))
         assertEquals(1, api.calls.count { it == "pause:vm-real-id" })
+    }
+
+    @Test
+    fun pausePollsTransitionalStateUntilTerminalPaused() = runBlocking {
+        var now = 0L
+        val api = FakeFreestyleApi().apply {
+            vm = FreestyleVm("vm-real-id", "running")
+            pauseReturnsPausing = true
+        }
+        val provider = FreestyleProvider({ api }, clock = { now }, waiter = { delayMs ->
+            now += delayMs
+            if (api.vm.state == "pausing") api.vm = api.vm.copy(state = "paused")
+        })
+        val settings = ProviderSettings(connector = "freestyle-api", machineId = "vm-real-id", sshHost = "localhost")
+        assertEquals("paused", provider.pause(settings, ProviderSecrets(apiKey = "fixture-key")))
+        assertEquals(listOf("pause:vm-real-id"), api.calls)
+        assertEquals("paused", api.vm.state)
+        assertEquals(500L, now)
+    }
+
+    @Test
+    fun readOnlyVmPollingRetriesTransportFailure() = runBlocking {
+        val api = FakeFreestyleApi().apply {
+            vm = FreestyleVm("vm-real-id", "running")
+            getVmTransportFailures = 1
+        }
+        val provider = FreestyleProvider({ api }, clock = { 0 }, waiter = {})
+        val prepared = provider.prepare(ProviderSettings(connector = "freestyle-api", machineId = "vm-real-id",
+                sshHost = "localhost"), ProviderSecrets(apiKey = "fixture-key"))
+        assertEquals("vm-real-id+root:fixture-token", prepared.username)
+        assertEquals(2, api.getVmCalls)
     }
 
     @Test
@@ -238,7 +271,15 @@ class FakeFreestyleApi : FreestyleApi {
     val deletedIdentities = mutableListOf<String>()
     var createdIdentities = 0
     var running = false
+    var getVmCalls = 0
+    var getVmTransportFailures = 0
+    var pauseReturnsPausing = false
     override suspend fun getVm(key: String, idOrSlug: String): FreestyleVm {
+        getVmCalls++
+        if (getVmTransportFailures > 0) {
+            getVmTransportFailures--
+            throw InstaboxTransportException(IOException("Synthetic Freestyle transport failure"))
+        }
         if (idOrSlug == "my-slug") calls += "vm:$idOrSlug"
         return vm.copy(id = "vm-real-id")
     }
@@ -246,7 +287,9 @@ class FakeFreestyleApi : FreestyleApi {
         calls += "start:$id"; running = true; vm = vm.copy(id = id, state = "running"); return vm
     }
     override suspend fun pauseVm(key: String, id: String): FreestyleVm {
-        calls += "pause:$id"; running = false; vm = vm.copy(id = id, state = "paused"); return vm
+        calls += "pause:$id"; running = false
+        vm = vm.copy(id = id, state = if (pauseReturnsPausing) "pausing" else "paused")
+        return vm
     }
     override suspend fun createIdentity(key: String): String { calls += "identity"; return "identity-${++createdIdentities}" }
     override suspend fun grantVm(key: String, identityId: String, vmId: String) {

@@ -378,6 +378,8 @@ class ProviderEditorActivity : AppCompatActivity() {
                 inputs["token"]?.setText("")
                 inputs["sshPassword"]?.setText("")
                 inputs["privateKey"]?.setText("")
+                inputs["vncPassword"]?.setText("")
+                inputs["hostKeyFingerprint"]?.setText("")
             }
             // Refresh connector-owned defaults even while editing an existing record.
             inputs["apiBaseUrl"]?.setText(default.apiBaseUrl)

@@ -4,10 +4,12 @@ package com.gaurav.avnc.provider
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,6 +51,33 @@ class ProviderRepositoryInstrumentedTest {
         assertFalse(context.getSharedPreferences("provider_credentials_v1", Context.MODE_PRIVATE)
                 .all.values.any { it.toString().contains(marker) })
         assertFalse(plaintextStore.contains("freestyle-lease-fake"))
+    }
+
+    @Test
+    fun corruptRecordDoesNotHideOtherConnectionsOrBreakObservation() = runBlocking {
+        val settings = ProviderSettings(connector = ProviderRegistry.MANUAL,
+                label = "Valid fixture connection", sshHost = "localhost",
+                sshUsername = "fixture", sshAuthMode = SshAuthMode.PASSWORD,
+                vncHost = "127.0.0.1", vncPort = 5901)
+        val repository = ProviderRepository(context)
+        val goodId = repository.save(settings, ProviderSecrets(token = "synthetic-fixture-token"))
+        val store = ProviderRepository.createStore(context)
+        val ids = listOfNotNull(store.getString("provider-ids", ""), "corrupt-fixture")
+                .filter { it.isNotBlank() }.joinToString(",")
+        assertTrue(store.edit()
+                .putString("provider-corrupt-fixture", "{not-valid-json")
+                .putString("provider-ids", ids)
+                .commit())
+
+        assertEquals(listOf(goodId), repository.list().map { it.settings.id })
+        assertEquals(listOf(goodId), repository.observe().first().map { it.settings.id })
+        var corruptReadFailed: Throwable? = null
+        try {
+            repository.read("corrupt-fixture")
+        } catch (error: IllegalStateException) {
+            corruptReadFailed = error
+        }
+        assertTrue(corruptReadFailed != null)
     }
 
     @Test

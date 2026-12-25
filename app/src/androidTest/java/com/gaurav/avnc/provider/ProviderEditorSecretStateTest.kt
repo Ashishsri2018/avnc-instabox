@@ -6,9 +6,14 @@ import android.os.Bundle
 import android.os.Parcel
 import android.widget.EditText
 import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.matcher.ViewMatchers.withId
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.gaurav.avnc.App
 import com.gaurav.avnc.R
+import com.gaurav.avnc.inPopup
 import com.gaurav.avnc.instrumentation
 import com.gaurav.avnc.pollingAssert
 import com.gaurav.avnc.targetApp
@@ -41,6 +46,34 @@ class ProviderEditorSecretStateTest {
             }
             scenario.recreate()
             scenario.onActivity { activity -> assertSecretFields(activity) }
+        }
+    }
+
+    @Test
+    fun switchingConnectorClearsProviderScopedSecretsAndHostPin() {
+        val intent = Intent(targetContext, ProviderEditorActivity::class.java)
+                .putExtra(ProviderEditorActivity.EXTRA_CONNECTOR, ProviderRegistry.INSTABOX_COMPATIBLE)
+        ActivityScenario.launch<ProviderEditorActivity>(intent).use { scenario ->
+            scenario.onActivity { activity ->
+                mapOf(
+                        R.id.apiKeyInput to "synthetic-switch-api-key",
+                        R.id.machineIdInput to "synthetic-switch-machine",
+                        R.id.tokenInput to "synthetic-switch-token",
+                        R.id.sshPasswordInput to "synthetic-switch-ssh-password",
+                        R.id.privateKeyInput to "synthetic-switch-private-key",
+                        R.id.vncPasswordInput to "synthetic-switch-vnc-password",
+                        R.id.hostKeyFingerprintInput to "SHA256:synthetic-switch-pin",
+                ).forEach { (id, marker) -> activity.findViewById<EditText>(id).setText(marker) }
+            }
+            onView(withId(R.id.connectorInput)).perform(click())
+            onView(withText("Freestyle API")).inPopup().perform(click())
+            scenario.onActivity { activity ->
+                listOf(R.id.apiKeyInput, R.id.machineIdInput, R.id.tokenInput,
+                        R.id.sshPasswordInput, R.id.privateKeyInput,
+                        R.id.vncPasswordInput, R.id.hostKeyFingerprintInput).forEach { id ->
+                    assertEquals("", activity.findViewById<EditText>(id).text.toString())
+                }
+            }
         }
     }
 

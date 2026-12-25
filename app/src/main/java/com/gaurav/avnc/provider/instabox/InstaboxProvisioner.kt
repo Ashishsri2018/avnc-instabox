@@ -195,6 +195,12 @@ class InstaboxProvisioner(
         tokenCache.clear(cacheScope)
         val issued = api.createOrdinaryToken(apiKey, machineId, policy.tokenTtlSeconds)
         require(issued.matches(machineId)) { "Provider returned a token for another machine" }
+        // Validate before caching so a malformed expiry cannot poison every later preparation.
+        try {
+            issued.expiryMs()
+        } catch (error: IllegalArgumentException) {
+            throw IllegalStateException("Provider returned a token with an invalid expiry timestamp", error)
+        }
         tokenCache.save(issued, cacheScope)
         issued
     }
@@ -203,7 +209,7 @@ class InstaboxProvisioner(
     private suspend fun <T> retryingRead(deadline: Long, action: suspend () -> T): T {
         var attempt = 0
         while (true) {
-            try {
+            val retryDelayMs = try {
                 return action()
             } catch (error: InstaboxException) {
                 if (!isRetryable(error)) throw error
@@ -211,9 +217,14 @@ class InstaboxProvisioner(
                 val fallbackMs = (policy.pollIntervalMs * (1L shl attempt.coerceAtMost(3)))
                         .coerceAtMost(MAX_RETRY_DELAY_MS)
                 attempt++
-                wait((retryAfterMs ?: fallbackMs).coerceAtLeast(MIN_RETRY_DELAY_MS), deadline,
-                        "Provider remained unavailable")
+                (retryAfterMs ?: fallbackMs).coerceAtLeast(MIN_RETRY_DELAY_MS)
+            } catch (_: InstaboxTransportException) {
+                val fallbackMs = (policy.pollIntervalMs * (1L shl attempt.coerceAtMost(3)))
+                        .coerceAtMost(MAX_RETRY_DELAY_MS)
+                attempt++
+                fallbackMs.coerceAtLeast(MIN_RETRY_DELAY_MS)
             }
+            wait(retryDelayMs, deadline, "Provider remained unavailable")
         }
     }
 
@@ -252,7 +263,12 @@ fun EmbeddedToken.expiryMs() = expiresAt?.let(Rfc3339::parseEpochMillis)
 /** Expiring credentials are renewed before reconnect; noExpiry tokens have no client-side expiry. */
 fun EmbeddedToken.usableAt(nowMs: Long, marginMs: Long = 0): Boolean {
     require(marginMs >= 0)
-    val expires = expiresAt?.let(Rfc3339::parseEpochMillis) ?: return true
+    val expires = try {
+        expiresAt?.let(Rfc3339::parseEpochMillis)
+    } catch (_: IllegalArgumentException) {
+        // A malformed cached timestamp is unusable; it must be cleared and replaced rather than blocking setup.
+        return false
+    } ?: return true
     return expires - nowMs > marginMs
 }
 

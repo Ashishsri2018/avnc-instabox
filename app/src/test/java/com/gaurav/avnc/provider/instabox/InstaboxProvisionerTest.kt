@@ -5,12 +5,14 @@
 
 package com.gaurav.avnc.provider.instabox
 
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.test.assertFailsWith
@@ -211,6 +213,47 @@ class InstaboxProvisionerTest {
     }
 
     @Test
+    fun malformedCachedTokenExpiryIsDiscardedAndReplaced() = runBlocking {
+        val cache = FakeCache(token(expiresAt = "not-a-timestamp"))
+        val api = FakeApi()
+        val issued = provisioner(api, cache).prepareToken("test-api-key", "machine-1")
+
+        assertEquals(1, cache.clears)
+        assertEquals(1, cache.saves)
+        assertEquals(1, api.tokensCreated)
+        assertEquals("cn_issued_1", issued.id)
+        assertEquals(issued, cache.loaded)
+        assertEquals("2030-01-01T00:00:00Z", issued.expiresAt)
+    }
+
+    @Test
+    fun malformedIssuedTokenIsRejectedBeforeCaching() = runBlocking {
+        val cache = FakeCache(null)
+        val api = FakeApi().apply { issuedExpiresAt = "not-a-timestamp" }
+        assertFailsWith<IllegalStateException> {
+            provisioner(api, cache).prepareToken("test-api-key", "machine-1")
+        }
+        assertEquals(1, api.tokensCreated)
+        assertEquals(0, cache.saves)
+        assertNull(cache.loaded)
+    }
+
+    @Test
+    fun transportFailureDuringReadOnlyPollingIsRetried() = runBlocking {
+        var now = 0L
+        val delays = mutableListOf<Long>()
+        val api = FakeApi().apply { transportFailures = 1 }
+        val provisioner = InstaboxProvisioner(api, FakeCache(validToken),
+                ConnectionPolicy(machineDeadlineMs = 10_000, pollIntervalMs = 250),
+                clock = { now }, waiter = { delays += it; now += it })
+        val machine = provisioner.prepareMachine("test-api-key", "machine-1")
+        assertEquals("running", machine.state)
+        assertEquals(0, api.transportFailures)
+        assertEquals(listOf(250L), delays)
+        assertEquals(1, api.machineReads)
+    }
+
+    @Test
     fun cancellationPropagates() : Unit = runBlocking {
         val provisioner = InstaboxProvisioner(FakeApi().apply {
             machine = Machine("machine-1", "Box", "starting")
@@ -281,14 +324,17 @@ private fun token(expiresAt: String? = "2030-01-01T00:00:00Z", id: String = "cn_
 
 private class FakeCache(var loaded: EmbeddedToken?) : TokenCache {
     var clears = 0
+    var saves = 0
     override suspend fun load(cacheScope: String) = loaded?.takeIf { it.machineId == cacheScope }
-    override suspend fun save(token: EmbeddedToken, cacheScope: String) { loaded = token }
+    override suspend fun save(token: EmbeddedToken, cacheScope: String) { saves++; loaded = token }
     override suspend fun clear(cacheScope: String) { clears++; loaded = null }
 }
 
 private class FakeApi : ProviderApi {
     var machine = Machine("machine-1", "Box", "running")
     var machineFailures = 0
+    var transportFailures = 0
+    var issuedExpiresAt: String? = "2030-01-01T00:00:00Z"
     val machines = mutableListOf<Machine>()
     var machineReads = 0
     var operationReads = 0
@@ -315,6 +361,10 @@ private class FakeApi : ProviderApi {
 
     override suspend fun listMachines(apiKey: String) = listOf(machine)
     override suspend fun getMachine(apiKey: String, machineId: String): Machine {
+        if (transportFailures > 0) {
+            transportFailures--
+            throw InstaboxTransportException(IOException("Synthetic transport failure"))
+        }
         if (machineFailures > 0) {
             machineFailures--
             throw InstaboxException(429, InstaboxError(code = "rate_limited", message = "Slow down",
@@ -362,7 +412,7 @@ private class FakeApi : ProviderApi {
     override suspend fun createOrdinaryToken(apiKey: String, machineId: String, ttlSeconds: Long): EmbeddedToken {
         tokensCreated++
         tokenTtls += ttlSeconds
-        return token(id = "cn_issued_$tokensCreated")
+        return token(expiresAt = issuedExpiresAt, id = "cn_issued_$tokensCreated")
     }
     private fun operation(type: String) = MachineOperation("op-1", "machine-1", type, "queued")
 }

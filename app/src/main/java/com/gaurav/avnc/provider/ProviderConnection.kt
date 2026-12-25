@@ -31,7 +31,7 @@ class AndroidProviderGateway(private val context: Context) : ProviderGateway {
         // A reconnect creates a new gateway/activity; never let the old lease outlive its revocation.
         ProviderLeaseReleases.awaitPending()
         requestId?.let { existing ->
-            ForegroundSetupService.activeRequests.remove(existing)
+            ForegroundSetupService.release(existing)?.cancel()
             ForegroundSetupService.stopIfIdle()
         }
         val currentId = ForegroundSetupService.newRequestId()

@@ -25,7 +25,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import java.lang.ref.WeakReference
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /** The real setup path cannot issue provider calls until Android confirms foreground execution. */
@@ -40,7 +39,7 @@ class ProviderForegroundConnection(private val context: Context, private val req
     override suspend fun acquire() {
         if (acquired) return
         val ready = CompletableDeferred<Unit>()
-        ForegroundSetupService.pending[requestId] = ready
+        ForegroundSetupService.register(requestId, ready)
         try {
             ContextCompat.startForegroundService(context,
                     Intent(context, ForegroundSetupService::class.java)
@@ -54,14 +53,13 @@ class ProviderForegroundConnection(private val context: Context, private val req
                 throw IllegalStateException("Android did not start the foreground connection service")
             throw error
         } finally {
-            ForegroundSetupService.pending.remove(requestId)
+            ForegroundSetupService.removePending(requestId)
         }
     }
 
     override fun release() {
         acquired = false
-        ForegroundSetupService.activeRequests.remove(requestId)
-        ForegroundSetupService.pending.remove(requestId)?.cancel()
+        ForegroundSetupService.release(requestId)?.cancel()
         ForegroundSetupService.stopIfIdle()
     }
 }
@@ -77,25 +75,12 @@ class ForegroundSetupService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val id = intent?.takeIf { it.action == ACTION_BEGIN }?.getLongExtra(EXTRA_REQUEST_ID, INVALID_ID) ?: INVALID_ID
         if (id == INVALID_ID) {
-            stopSelf()
+            ForegroundSetupService.stopIfIdle()
             return START_NOT_STICKY
         }
         // A timed out/released request must never be re-added by a late service callback.
-        val waiter = pending.remove(id)
-        if (waiter == null) {
-            if (!activeRequests.contains(id)) stopIfIdle()
-            return START_NOT_STICKY
-        }
-        try {
-            if (activeRequests.isEmpty())
-                showForegroundNotification()
-            activeRequests.add(id)
-            waiter.complete(Unit)
-        } catch (error: Throwable) {
-            waiter.completeExceptionally(error)
-            activeRequests.remove(id)
-            stopIfIdle()
-        }
+        val activated = ForegroundSetupService.activate(id) { showForegroundNotification() }
+        if (!activated && !ForegroundSetupService.isActive(id)) ForegroundSetupService.stopIfIdle()
         return START_NOT_STICKY
     }
 
@@ -132,15 +117,16 @@ class ForegroundSetupService : Service() {
     }
 
     private fun finishIfIdle() {
-        if (activeRequests.isNotEmpty()) return
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        ForegroundSetupService.finishIfIdle {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     override fun onDestroy() {
-        pending.values.forEach { it.completeExceptionally(IllegalStateException("Foreground connection service stopped")) }
-        pending.clear()
-        activeRequests.clear()
+        ForegroundSetupService.clear().forEach {
+            it.completeExceptionally(IllegalStateException("Foreground connection service stopped"))
+        }
         instance.clear()
         super.onDestroy()
     }
@@ -156,16 +142,75 @@ class ForegroundSetupService : Service() {
         private const val CHANNEL_ID = "provider_ssh_lifecycle"
         private val nextRequestId = AtomicLong(1)
         private var instance = WeakReference<ForegroundSetupService>(null)
-        // The API-23+ gateway needs no API-24-only ConcurrentHashMap.newKeySet().
-        val activeRequests: MutableSet<Long> = java.util.Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
-        val pending = ConcurrentHashMap<Long, CompletableDeferred<Unit>>()
+        private val requests = ForegroundRequestRegistry()
 
         fun newRequestId() = nextRequestId.getAndIncrement()
+        fun register(id: Long, waiter: CompletableDeferred<Unit>) = requests.register(id, waiter)
+        fun removePending(id: Long) = requests.removePending(id)
+        fun activate(id: Long, startForeground: () -> Unit) = requests.activate(id, startForeground)
+        fun isActive(id: Long) = requests.isActive(id)
+        fun release(id: Long) = requests.release(id)
+        fun clear() = requests.clear()
+        fun finishIfIdle(stop: () -> Unit) = requests.finishIfIdle(stop)
 
         fun stopIfIdle() {
-            if (activeRequests.isNotEmpty()) return
+            if (!requests.isIdle()) return
             Handler(Looper.getMainLooper()).post { instance.get()?.finishIfIdle() }
         }
+    }
+}
+
+/**
+ * Serializes service activation and release transitions. A release racing a late onStartCommand can
+ * never leave an active request behind or stop the foreground service for a newly activating request.
+ */
+internal class ForegroundRequestRegistry {
+    private val lock = Any()
+    private val pending = mutableMapOf<Long, CompletableDeferred<Unit>>()
+    private val active = mutableSetOf<Long>()
+
+    fun register(id: Long, waiter: CompletableDeferred<Unit>) {
+        synchronized(lock) { pending[id] = waiter }
+    }
+
+    fun removePending(id: Long) {
+        synchronized(lock) { pending.remove(id) }
+    }
+
+    /** Runs [startForeground] under the same lock so a concurrent release cannot interleave. */
+    fun activate(id: Long, startForeground: () -> Unit): Boolean = synchronized(lock) {
+        val waiter = pending.remove(id) ?: return false
+        try {
+            if (active.isEmpty()) startForeground()
+            active.add(id)
+        } catch (error: Throwable) {
+            waiter.completeExceptionally(error)
+            return false
+        }
+        waiter.complete(Unit)
+        true
+    }
+
+    fun isActive(id: Long) = synchronized(lock) { id in active }
+
+    fun release(id: Long): CompletableDeferred<Unit>? = synchronized(lock) {
+        active.remove(id)
+        pending.remove(id)
+    }
+
+    fun isIdle(): Boolean = synchronized(lock) { active.isEmpty() && pending.isEmpty() }
+
+    fun finishIfIdle(stop: () -> Unit): Boolean = synchronized(lock) {
+        if (active.isNotEmpty() || pending.isNotEmpty()) return false
+        stop()
+        true
+    }
+
+    fun clear(): List<CompletableDeferred<Unit>> = synchronized(lock) {
+        val waiters = pending.values.toList()
+        pending.clear()
+        active.clear()
+        waiters
     }
 }
 
