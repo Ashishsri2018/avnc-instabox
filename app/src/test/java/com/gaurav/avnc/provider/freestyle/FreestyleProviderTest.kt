@@ -34,6 +34,17 @@ class FreestyleProviderTest {
     }
 
     @Test
+    fun prepareForwardsSavedVncPassword() = runBlocking {
+        val api = FakeFreestyleApi().apply { vm = FreestyleVm("vm-real-id", "running") }
+        val prepared = FreestyleProvider({ api }, clock = { 0 }, waiter = {})
+                .prepare(ProviderSettings(connector = "freestyle-api", apiBaseUrl = "https://api.freestyle.sh",
+                        machineId = "vm-real-id", sshHost = "beta-ssh.freestyle.sh"),
+                        ProviderSecrets(apiKey = "fixture-key", vncPassword = "saved-vnc-secret"))
+        assertEquals("saved-vnc-secret", prepared.vncPassword)
+        assertTrue(prepared.toString().indexOf("saved-vnc-secret") < 0)
+    }
+
+    @Test
     fun failedGrantDeletesTemporaryIdentity() = runBlocking {
         val api = FakeFreestyleApi().apply { failGrant = true }
         val provider = FreestyleProvider({ api }, clock = { 0 }, waiter = {})
@@ -133,6 +144,22 @@ class FreestyleProviderTest {
                     .prepare(ProviderSettings(connector = "freestyle-api", machineId = "vm-real-id", sshHost = "localhost"),
                             ProviderSecrets(apiKey = "fixture-key"))
         }
+        assertEquals(listOf("identity-1"), api.deletedIdentities)
+    }
+
+    @Test
+    fun revokeStoredLeaseDeletesIdentityAndClearsPersistedLease() = runBlocking {
+        val api = FakeFreestyleApi().apply { vm = FreestyleVm("vm-real-id", "running") }
+        val store = MemoryFreestyleLeaseStore()
+        val settings = ProviderSettings(connector = "freestyle-api", apiBaseUrl = "https://api.freestyle.sh",
+                machineId = "vm-real-id", sshHost = "localhost")
+        val secrets = ProviderSecrets(apiKey = "fixture-key")
+        val provider = FreestyleProvider({ api }, clock = { 0 }, waiter = {}, leaseStore = store)
+        provider.prepare(settings, secrets)
+        provider.revokeStoredLease(settings, secrets)
+        assertEquals(listOf("identity-1"), api.deletedIdentities)
+        assertNull(store.singleLease())
+        provider.revokeStoredLease(settings, secrets)
         assertEquals(listOf("identity-1"), api.deletedIdentities)
     }
 

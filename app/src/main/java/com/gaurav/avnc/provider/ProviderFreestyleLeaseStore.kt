@@ -15,8 +15,11 @@ class ProviderFreestyleLeaseStore(context: Context) : FreestyleLeaseStore {
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun load(cacheScope: String): FreestyleLeaseState? {
-        val encoded = store.getString(key(cacheScope), null) ?: return null
-        return json.decodeFromString(FreestyleLeaseState.serializer(), encoded)
+        val storeKey = key(cacheScope)
+        val encoded = store.getString(storeKey, null) ?: return null
+        val decoded = runCatching { json.decodeFromString(FreestyleLeaseState.serializer(), encoded) }.getOrNull()
+        if (decoded == null) runCatching { store.edit().remove(storeKey).commit() }
+        return decoded
     }
 
     override suspend fun save(cacheScope: String, lease: FreestyleLeaseState) {
@@ -27,10 +30,11 @@ class ProviderFreestyleLeaseStore(context: Context) : FreestyleLeaseStore {
     }
 
     override suspend fun clear(cacheScope: String, expectedIdentityId: String?) = synchronized(store) {
-        val stored = store.getString(key(cacheScope), null)
-                ?.let { json.decodeFromString(FreestyleLeaseState.serializer(), it) }
-        if (expectedIdentityId != null && stored?.identityId != expectedIdentityId) return@synchronized
-        check(store.edit().remove(key(cacheScope)).commit()) {
+        val storeKey = key(cacheScope)
+        val encoded = store.getString(storeKey, null) ?: return@synchronized
+        val stored = runCatching { json.decodeFromString(FreestyleLeaseState.serializer(), encoded) }.getOrNull()
+        if (expectedIdentityId != null && stored != null && stored.identityId != expectedIdentityId) return@synchronized
+        check(store.edit().remove(storeKey).commit()) {
             "Cannot remove encrypted Freestyle lease"
         }
     }

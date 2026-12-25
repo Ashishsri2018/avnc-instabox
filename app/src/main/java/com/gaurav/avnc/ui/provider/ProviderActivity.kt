@@ -174,6 +174,8 @@ class ProviderEditorActivity : AppCompatActivity() {
     private var lastConnector = ""
     private var populating = false
     private var busy = false
+    private var loading = false
+    private var loaded = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -185,14 +187,46 @@ class ProviderEditorActivity : AppCompatActivity() {
         binding.root.applySystemBarInsets()
         id = intent.getStringExtra(EXTRA_ID)
         setupForm(repository.defaults(intent.getStringExtra(EXTRA_CONNECTOR) ?: ProviderRegistry.INSTABOX_COMPATIBLE))
-        if (id != null) lifecycleScope.launch {
+        if (savedInstanceState != null) {
+            loaded = savedInstanceState.getBoolean(KEY_LOADED, id == null)
+            selectedConnectorIndex = savedInstanceState.getInt(KEY_CONNECTOR, selectedConnectorIndex)
+                    .coerceIn(connectors.indices)
+            selectedAuthIndex = savedInstanceState.getInt(KEY_AUTH, selectedAuthIndex)
+                    .coerceIn(authModes.indices)
+            binding.connectorInput.setText(connectorLabel(selectedConnector()), false)
+            binding.authInput.setText(authLabel(selectedAuth()), false)
+            lastConnector = selectedConnector()
+            setAdvancedExpanded(savedInstanceState.getBoolean(KEY_ADVANCED, advancedExpanded))
+            updateVisibility()
+        } else if (id == null) {
+            loaded = true
+        }
+        if (id != null && !loaded) loadExisting()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(KEY_CONNECTOR, selectedConnectorIndex)
+        outState.putInt(KEY_AUTH, selectedAuthIndex)
+        outState.putBoolean(KEY_ADVANCED, advancedExpanded)
+        outState.putBoolean(KEY_LOADED, loaded)
+    }
+
+    private fun loadExisting() {
+        loading = true
+        setControlsEnabled(false)
+        lifecycleScope.launch {
             try {
                 val saved = repository.read(id ?: return@launch)
                 populate(saved.settings, saved.secrets)
+                loaded = true
             } catch (e: CancellationException) { throw e }
             catch (error: Exception) {
                 setError(providerErrorMessage(error))
                 finish()
+            } finally {
+                loading = false
+                if (!isFinishing) setControlsEnabled(!busy)
             }
         }
     }
@@ -295,13 +329,21 @@ class ProviderEditorActivity : AppCompatActivity() {
         val choice = selectedConnector()
         if (choice != lastConnector) {
             val default = repository.defaults(choice)
-            if (lastConnector.isNotBlank()) inputs["machineId"]?.setText("")
-            if (id == null) {
-                inputs["apiBaseUrl"]?.setText(default.apiBaseUrl)
-                if (choice == ProviderRegistry.FREESTYLE) {
-                    inputs["sshHost"]?.setText(default.sshHost)
-                    if (text("sshUsername").isBlank()) inputs["sshUsername"]?.setText(default.sshUsername)
-                }
+            val previous = lastConnector
+            if (previous.isNotBlank()) {
+                inputs["machineId"]?.setText("")
+                // Credentials are provider-scoped and must never be forwarded to another connector's host.
+                inputs["apiKey"]?.setText("")
+                inputs["token"]?.setText("")
+                inputs["sshPassword"]?.setText("")
+                inputs["privateKey"]?.setText("")
+            }
+            // Refresh connector-owned defaults even while editing an existing record.
+            inputs["apiBaseUrl"]?.setText(default.apiBaseUrl)
+            if (choice == ProviderRegistry.FREESTYLE) {
+                inputs["sshHost"]?.setText(default.sshHost)
+                if (text("sshUsername").isBlank() || previous != ProviderRegistry.FREESTYLE)
+                    inputs["sshUsername"]?.setText(default.sshUsername)
             }
         }
         updateVisibility()
@@ -406,7 +448,7 @@ class ProviderEditorActivity : AppCompatActivity() {
     private suspend fun chooseMachine(machines: List<ProviderMachine>): String? {
         if (machines.size == 1) return machines.single().id
         val decision = CompletableDeferred<String?>()
-        AlertDialog.Builder(this).setTitle(R.string.provider_select_machine)
+        val dialog = AlertDialog.Builder(this).setTitle(R.string.provider_select_machine)
                 .setItems(machines.map { "${it.label} (${it.state})" }.toTypedArray()) { _, i ->
                     decision.complete(machines[i].id)
                 }.setNegativeButton(android.R.string.cancel) { _, _ ->
@@ -414,7 +456,11 @@ class ProviderEditorActivity : AppCompatActivity() {
                 }.setOnCancelListener {
                     decision.complete(null)
                 }.show()
-        return decision.await()
+        return try {
+            decision.await()
+        } finally {
+            dialog.dismiss()
+        }
     }
 
     private fun validatedSettings(requireMachineId: Boolean = true): ProviderSettings {
@@ -454,14 +500,14 @@ class ProviderEditorActivity : AppCompatActivity() {
 
     private fun updateQualityControls() {
         binding.imageQualityValue.text = binding.imageQualitySeek.progress.toString()
-        binding.imageQualitySeek.isEnabled = !binding.rawEncodingCheck.isChecked
+        binding.imageQualitySeek.isEnabled = !binding.rawEncodingCheck.isChecked && !busy && !loading
     }
 
     private fun text(key: String) = inputs[key]?.text?.toString().orEmpty().trim()
     private fun secret(key: String) = inputs[key]?.text?.toString().orEmpty().ifBlank { null }
 
     private fun perform(action: suspend () -> Unit) = lifecycleScope.launch {
-        if (busy) return@launch
+        if (busy || loading) return@launch
         busy = true
         setControlsEnabled(false)
         try {
@@ -482,6 +528,12 @@ class ProviderEditorActivity : AppCompatActivity() {
         binding.saveButton.isEnabled = enabled
         binding.connectButton.isEnabled = enabled
         binding.discoverButton.isEnabled = enabled
+        binding.connectorInput.isEnabled = enabled
+        binding.authInput.isEnabled = enabled
+        binding.rawEncodingCheck.isEnabled = enabled
+        binding.advancedHeader.isEnabled = enabled
+        inputs.values.forEach { it.isEnabled = enabled }
+        updateQualityControls()
     }
 
     private fun setStatus(message: Int) {
@@ -502,6 +554,10 @@ class ProviderEditorActivity : AppCompatActivity() {
         const val EXTRA_ID = "id"
         const val EXTRA_CONNECTOR = "connector"
         const val EXTRA_SSH_HOST = "ssh_host"
+        private const val KEY_CONNECTOR = "editor_connector"
+        private const val KEY_AUTH = "editor_auth"
+        private const val KEY_ADVANCED = "editor_advanced"
+        private const val KEY_LOADED = "editor_loaded"
         fun intent(activity: AppCompatActivity, id: String? = null, connector: String? = null,
                    sshHost: String? = null) = android.content.Intent(activity, ProviderEditorActivity::class.java)
                 .putExtra(EXTRA_ID, id).putExtra(EXTRA_CONNECTOR, connector)

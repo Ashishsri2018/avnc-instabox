@@ -1,8 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 package com.gaurav.avnc.provider
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlinx.coroutines.CancellationException
 import kotlin.test.assertFailsWith
@@ -44,6 +53,35 @@ class ProviderConnectionCoordinatorTest {
                 foreground = RecordingForeground(events))
         runCatching { coordinator.prepare("provider-id") }
         assertEquals(1, events.count { it == "attempt" })
+    }
+
+    @Test
+    fun pendingLeaseRevocationCompletesBeforeNextPreparation() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val allowRevoke = CompletableDeferred<Unit>()
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            ProviderLeaseReleases.launch(scope, object : ProviderLease {
+                override suspend fun revoke() {
+                    started.complete(Unit)
+                    allowRevoke.await()
+                }
+            })
+            started.await()
+            val preparing = CompletableDeferred<Unit>()
+            val waiter = launch {
+                ProviderLeaseReleases.awaitPending()
+                preparing.complete(Unit)
+            }
+            yield()
+            assertFalse(preparing.isCompleted)
+            allowRevoke.complete(Unit)
+            waiter.join()
+            assertTrue(preparing.isCompleted)
+        } finally {
+            allowRevoke.complete(Unit)
+            scope.cancel()
+        }
     }
 
     @Test fun cancelledForegroundAcquisitionDoesNotInvokeMutatingProviderRequests() = runBlocking {

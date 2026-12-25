@@ -14,6 +14,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
 import java.util.UUID
+import kotlin.test.assertFailsWith
 
 /** Loopback-only HTTP tests; neither provider accounts nor real credentials are used. */
 class HttpProviderProtocolTest {
@@ -22,6 +23,9 @@ class HttpProviderProtocolTest {
     private val requests = mutableListOf<Request>()
     private val mutationKeys = List(2) { UUID.randomUUID().toString() }
     private var issuedKeyCount = 0
+    private var errorStatus: Int? = null
+    private var errorBody = ""
+    private var errorRetryAfter: String? = null
 
     data class Request(val method: String, val path: String, val body: String, val headers: Map<String, String>) {
         fun header(name: String) = headers.entries.singleOrNull { it.key.equals(name, true) }?.value
@@ -33,6 +37,14 @@ class HttpProviderProtocolTest {
             val body = exchange.requestBody.readBytes().decodeToString()
             requests += Request(exchange.requestMethod, exchange.requestURI.toString(), body,
                     exchange.requestHeaders.mapValues { it.value.joinToString(",") })
+            errorStatus?.let { status ->
+                val bytes = errorBody.encodeToByteArray()
+                exchange.responseHeaders.add("Content-Type", "text/html")
+                errorRetryAfter?.let { exchange.responseHeaders.add("Retry-After", it) }
+                exchange.sendResponseHeaders(status, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+                return@createContext
+            }
             val response = when {
                 exchange.requestURI.path.endsWith("/ssh-tokens") -> """{"id":"token-id","name":"native","machineId":"machine&grant","host":"gateway.invalid","port":22,"token":"synthetic-token-only-for-unit-test","expiresAt":"2030-01-01T00:00:00Z"}"""
                 exchange.requestURI.path.contains("/operations/") -> """{"id":"op/id","machineId":"machine&grant","type":"resume","state":"succeeded"}"""
@@ -84,6 +96,17 @@ class HttpProviderProtocolTest {
         assertNull(requests.single { it.path.endsWith("/ssh-tokens") }.header("Idempotency-Key"))
         assertEquals("", token.hostKeyFingerprint)
         assertFalse(token.toString().contains(token.token))
+    }
+
+    @Test fun malformedErrorBodyKeepsHttpStatusRetryAfterAndTransientClassification() = runBlocking {
+        errorStatus = 502
+        errorBody = "<html>bad gateway</html>"
+        errorRetryAfter = "9"
+        val error = assertFailsWith<InstaboxException> { api.getMachine("test", "machine-1") }
+        assertEquals(502, error.status)
+        assertEquals(9L, error.error.retryAfterSeconds)
+        assertTrue(error.error.retryable)
+        assertFalse(error.error.message.contains("<html>"))
     }
 
     @Test fun ordinaryTokenRequestHasRequestedTtlWithoutBackgroundFlag() = runBlocking {

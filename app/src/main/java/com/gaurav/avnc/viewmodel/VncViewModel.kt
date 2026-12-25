@@ -15,6 +15,7 @@ import android.media.ToneGenerator
 import android.util.Log
 import android.widget.Toast
 import androidx.lifecycle.MutableLiveData
+import androidx.lifecycle.Observer
 import androidx.lifecycle.viewModelScope
 import com.gaurav.avnc.R
 import com.gaurav.avnc.model.LoginInfo
@@ -248,12 +249,19 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
      */
     val inPiPMode = MutableLiveData<Boolean>()
 
+    private val pipZoomObserver = Observer<Boolean> { if (it) resetZoom() }
+
+    init {
+        inPiPMode.observeForever(pipZoomObserver)
+    }
+
     val preferredScreenOrientation = monitor(profileLive) { resolveScreenOrientation() }
 
     val capturePointer = monitor(state, hasWindowFocus, viewerHelpIsVisible) { resolveCapturePointer() }
 
     override fun onCleared() {
         super.onCleared()
+        inPiPMode.removeObserver(pipZoomObserver)
         providerJob?.cancel()
         providerGateway.release()
         session.stop()
@@ -323,7 +331,6 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
             frameState.setZoom(profile.zoom1, profile.zoom2)
             setViewMode(profile.viewMode)
             resolveGestureStyle()
-            inPiPMode.observeForever { if (it) resetZoom() }
             session.start(profile)
         }
     }

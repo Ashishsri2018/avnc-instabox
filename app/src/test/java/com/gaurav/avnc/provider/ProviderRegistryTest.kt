@@ -77,6 +77,15 @@ class ProviderRegistryTest {
             assertFalse(tunnel.toString().contains(secret))
     }
 
+    @Test
+    fun storedProviderValueEqualityComparesSecrets() {
+        val settings = manualSettings()
+        assertEquals(StoredProvider(settings, ProviderSecrets(apiKey = "fixture", vncPassword = "pin")),
+                StoredProvider(settings, ProviderSecrets(apiKey = "fixture", vncPassword = "pin")))
+        assertTrue(StoredProvider(settings, ProviderSecrets(apiKey = "fixture")) !=
+                StoredProvider(settings, ProviderSecrets(apiKey = "other")))
+    }
+
     private fun manualSettings(sshAuthMode: SshAuthMode = SshAuthMode.SSH_AUTH_TOKEN, connector: String = ProviderRegistry.MANUAL) = ProviderSettings(
             connector = connector,
             sshHost = "custom.example.test",

@@ -4,6 +4,7 @@ package com.gaurav.avnc.provider.freestyle
 import com.gaurav.avnc.provider.ProviderSecrets
 import com.gaurav.avnc.provider.ProviderRegistry
 import com.gaurav.avnc.provider.ProviderSettings
+import com.gaurav.avnc.provider.instabox.InstaboxException
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
@@ -17,11 +18,15 @@ import org.junit.Test
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
+import kotlin.test.assertFailsWith
 
 /** Verifies the documented Freestyle role-for-role protocol without contacting an account. */
 class FreestyleHttpProtocolTest {
     private lateinit var server: HttpServer
     private val requests = mutableListOf<Request>()
+    private var errorStatus: Int? = null
+    private var errorBody = ""
+    private var errorRetryAfter: String? = null
 
     data class Request(val method: String, val path: String, val body: String, val bearer: String?)
 
@@ -35,6 +40,14 @@ class FreestyleHttpProtocolTest {
                     exchange.requestHeaders.getFirst("Authorization"))
             assertNull(exchange.requestHeaders.getFirst("X-API-Key"))
             assertEquals("Bearer unit-test-key", exchange.requestHeaders.getFirst("Authorization"))
+            errorStatus?.let { status ->
+                val bytes = errorBody.toByteArray()
+                exchange.responseHeaders.add("Content-Type", "text/html")
+                errorRetryAfter?.let { exchange.responseHeaders.add("Retry-After", it) }
+                exchange.sendResponseHeaders(status, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+                return@createContext
+            }
             val response = when {
                 exchange.requestMethod == "GET" && path == "/v5/vms/dev-slug" ->
                     """{"id":"vm-identified-by-server","state":"stopped"}"""
@@ -65,6 +78,21 @@ class FreestyleHttpProtocolTest {
 
     @After
     fun stop() = server.stop(0)
+
+    @Test
+    fun malformedErrorBodyKeepsHttpStatusRetryAfterAndTransientClassification() = runBlocking {
+        errorStatus = 503
+        errorBody = "<html>upstream unavailable</html>"
+        errorRetryAfter = "7"
+        val endpoint = URI.create("http://127.0.0.1:${server.address.port}")
+        val error = assertFailsWith<InstaboxException> {
+            HttpFreestyleApi(endpoint).getVm("unit-test-key", "dev-slug")
+        }
+        assertEquals(503, error.status)
+        assertEquals(7L, error.error.retryAfterSeconds)
+        assertTrue(error.error.retryable)
+        assertFalse(error.error.message.contains("<html>"))
+    }
 
     @Test
     fun completeSlugIdentityGrantTokenAndCleanupFlow() = runBlocking {

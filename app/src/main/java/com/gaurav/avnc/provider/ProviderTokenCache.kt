@@ -23,6 +23,8 @@ class ProviderTokenCache(context: Context) : TokenCache {
         }
     }
     override suspend fun clear(cacheScope: String) {
-        store.edit().remove("token-$cacheScope").apply()
+        check(store.edit().remove("token-$cacheScope").commit()) {
+            "Cannot remove encrypted SSH token"
+        }
     }
 }

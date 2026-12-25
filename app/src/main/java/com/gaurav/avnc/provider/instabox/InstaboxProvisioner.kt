@@ -74,18 +74,15 @@ class InstaboxProvisioner(
             when (machine.state) {
                 "running" -> return machine
                 "stopped", "suspended" -> {
-                    var completed: MachineOperation? = null
-                    try {
-                        val operation = if (machine.state == "stopped") api.startMachine(apiKey, machineId)
+                    val operation = try {
+                        if (machine.state == "stopped") api.startMachine(apiKey, machineId)
                         else api.resumeMachine(apiKey, machineId)
-                        completed = awaitTerminalOperation(apiKey, operation)
                     } catch (e: InstaboxException) {
                         // Query the actual machine state instead of equating conflict with ready.
                         if (e.error.code != "operation_conflict") throw e
-                        completed = e.error.operationId?.let {
-                            awaitTerminalOperation(apiKey, MachineOperation(it, machineId, "operation", "running"))
-                        }
+                        e.error.operationId?.let { MachineOperation(it, machineId, "operation", "running") }
                     }
+                    val completed = operation?.let { awaitTerminalOperation(apiKey, it) }
                     completed?.machine?.takeIf { it.state == "running" }?.let { return it }
                     if (completed != null) {
                         // A succeeded start/resume means the machine is almost ready; confirm quickly.
@@ -113,15 +110,13 @@ class InstaboxProvisioner(
             "running" -> Unit
             else -> throw IOException("Machine cannot be paused while it is ${machine.state}")
         }
-        var completed: MachineOperation? = null
-        try {
-            completed = awaitTerminalOperation(apiKey, api.suspendMachine(apiKey, machineId))
+        val operation = try {
+            api.suspendMachine(apiKey, machineId)
         } catch (e: InstaboxException) {
             if (e.error.code != "operation_conflict") throw e
-            completed = e.error.operationId?.let {
-                awaitTerminalOperation(apiKey, MachineOperation(it, machineId, "suspend", "running"))
-            }
+            e.error.operationId?.let { MachineOperation(it, machineId, "suspend", "running") }
         }
+        val completed = operation?.let { awaitTerminalOperation(apiKey, it) }
         return completed?.machine?.state ?: "suspended"
     }
 
@@ -130,14 +125,23 @@ class InstaboxProvisioner(
         if (initial.state in FAILED_STATES) throw operationFailure(initial)
         val deadline = deadline(policy.operationDeadlineMs)
         var current = initial
+        var fallbackDelayMs = policy.pollIntervalMs
         while (true) {
             if (clock() >= deadline)
                 throw SocketTimeoutException("Provider operation ${current.type} did not finish within the configured deadline")
+            val longPollStartedAt = clock()
             // GET /v1/operations/{id}?wait=25s is a long poll: loop immediately on each returned change.
             current = retryingRead(deadline) { api.awaitOperation(apiKey, current.id) }
             when {
                 current.state == "succeeded" -> return current
                 current.state in FAILED_STATES -> throw operationFailure(current)
+            }
+            // A proxy/timeout or non-long-polling server can return early; back off instead of spinning.
+            if (clock() - longPollStartedAt < LONG_POLL_RETURN_THRESHOLD_MS) {
+                wait(fallbackDelayMs, deadline, "Provider operation ${current.type} did not respond to long-poll")
+                fallbackDelayMs = (fallbackDelayMs * 2).coerceAtMost(MAX_POLL_INTERVAL_MS)
+            } else {
+                fallbackDelayMs = policy.pollIntervalMs
             }
         }
     }
@@ -224,6 +228,7 @@ class InstaboxProvisioner(
         const val MAX_RETRY_DELAY_MS = 5_000L
         const val MIN_RETRY_DELAY_MS = 100L
         const val FAST_CONFIRM_DELAY_MS = 200L
+        const val LONG_POLL_RETURN_THRESHOLD_MS = 2_000L
         val TRANSIENT_HTTP_STATUSES = setOf(429, 500, 502, 503, 504)
         val TRANSIENT_ERROR_CODES = setOf("rate_limited", "quota_exceeded", "no_capacity", "host_unavailable")
     }

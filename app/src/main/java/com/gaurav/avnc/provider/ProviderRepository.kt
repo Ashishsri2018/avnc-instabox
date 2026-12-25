@@ -51,10 +51,24 @@ class ProviderRepository(
     suspend fun save(settings: ProviderSettings, secrets: ProviderSecrets): String = withContext(Dispatchers.IO) {
         validate(settings)
         val id = if (settings.id == "default") UUID.randomUUID().toString() else settings.id
+        val existing = if (settings.id != "default") runCatching { read(settings.id) }.getOrNull() else null
         val saved = StoredProvider(settings.copy(id = id), secrets)
+        existing?.let { evictOldScope(it.settings, it.secrets, saved.settings, saved.secrets) }
         saveEncrypted(id, saved)
         changes.emit(Unit)
         id
+    }
+
+    /** Credential caches are keyed by connector, endpoint, machine and API key; never leave an old scope behind. */
+    private suspend fun evictOldScope(oldSettings: ProviderSettings, oldSecrets: ProviderSecrets,
+                                      newSettings: ProviderSettings, newSecrets: ProviderSecrets) {
+        val oldScope = oldSettings.cacheScope(oldSecrets.apiKey)
+        if (oldScope == newSettings.cacheScope(newSecrets.apiKey)) return
+        if (oldSettings.connector == ProviderRegistry.FREESTYLE) {
+            runCatching { freestyle.revokeStoredLease(oldSettings, oldSecrets) }
+        }
+        tokenCache.clear(oldScope)
+        freestyleLeaseStore.clear(oldScope)
     }
 
     private fun saveEncrypted(id: String, saved: StoredProvider) {
@@ -68,15 +82,18 @@ class ProviderRepository(
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
         val stored = runCatching { read(id) }.getOrNull()
+        stored?.let {
+            val scope = it.settings.cacheScope(it.secrets.apiKey)
+            if (it.settings.connector == ProviderRegistry.FREESTYLE) {
+                runCatching { freestyle.revokeStoredLease(it.settings, it.secrets) }
+            }
+            tokenCache.clear(scope)
+            freestyleLeaseStore.clear(scope)
+        }
         val remaining = readIds().filterNot { it == id }
         val ok = store.edit().remove("provider-$id").remove("token-$id") // Remove the legacy unused key too.
                 .putString("provider-ids", remaining.joinToString(",")).commit()
         check(ok) { "Cannot delete encrypted provider settings" }
-        stored?.let {
-            val scope = it.settings.cacheScope(it.secrets.apiKey)
-            tokenCache.clear(scope)
-            freestyleLeaseStore.clear(scope)
-        }
         changes.emit(Unit)
         Unit
     }

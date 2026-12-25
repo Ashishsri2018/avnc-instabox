@@ -180,6 +180,42 @@ class InstaboxProvisionerTest {
         assertFailsWith<IllegalArgumentException> { Rfc3339.parseEpochMillis("1970-01-01T00:00:00no-zone") }
     }
 
+    @Test
+    fun longPollReturningImmediatelyBacksOffInsteadOfBusyLooping() = runBlocking {
+        var now = 0L
+        val delays = mutableListOf<Long>()
+        val api = FakeApi().apply {
+            machine = Machine("machine-1", "Box", "stopped")
+            awaitResult = { MachineOperation("op-1", "machine-1", "start", "running") }
+        }
+        val provisioner = InstaboxProvisioner(api, FakeCache(validToken),
+                ConnectionPolicy(machineDeadlineMs = 10_000, operationDeadlineMs = 5_000, pollIntervalMs = 750),
+                clock = { now }, waiter = { delays += it; now += it })
+        assertFailsWith<java.net.SocketTimeoutException> {
+            provisioner.prepareMachine("test-api-key", "machine-1")
+        }
+        assertEquals(750L, delays.first())
+        assertTrue(delays.size >= 2)
+        assertTrue(api.operationReads < 10)
+    }
+
+    @Test
+    fun awaitOperationConflictFailureIsNotRetriedAsStartConflict() = runBlocking {
+        val api = FakeApi().apply {
+            machine = Machine("machine-1", "Box", "stopped")
+            awaitResult = {
+                MachineOperation("op-1", "machine-1", "start", "failed",
+                        error = InstaboxError(code = "operation_conflict", message = "Synthetic conflict"))
+            }
+        }
+        val provisioner = provisioner(api, FakeCache(validToken))
+        val error = assertFailsWith<InstaboxException> {
+            provisioner.prepareMachine("test-api-key", "machine-1")
+        }
+        assertEquals("operation_conflict", error.error.code)
+        assertEquals(1, api.operationReads)
+    }
+
     private fun provisioner(api: ProviderApi, cache: TokenCache, expiryMarginMs: Long = 300_000) =
             InstaboxProvisioner(api, cache, ConnectionPolicy(tokenExpiryMarginMs = expiryMarginMs), clock = { 0L }, waiter = { })
 }
@@ -203,6 +239,7 @@ private class FakeApi : ProviderApi {
     val machines = mutableListOf<Machine>()
     var machineReads = 0
     var operationReads = 0
+    var awaitResult: (() -> MachineOperation)? = null
     var wakes = 0
     var machinesStarted = 0
     var tokensCreated = 0
@@ -248,7 +285,7 @@ private class FakeApi : ProviderApi {
     }
     override suspend fun awaitOperation(apiKey: String, operationId: String): MachineOperation {
         operationReads++
-        return operation("operation").copy(state = "succeeded")
+        return awaitResult?.invoke() ?: operation("operation").copy(state = "succeeded")
     }
     override suspend fun desktop(apiKey: String, machineId: String, action: String, width: Int?, height: Int?): DesktopStatus {
         desktopRequests += DesktopCall(action, width, height)

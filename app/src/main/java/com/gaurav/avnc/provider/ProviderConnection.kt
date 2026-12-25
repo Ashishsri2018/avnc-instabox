@@ -6,6 +6,7 @@ package com.gaurav.avnc.provider
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -24,6 +25,8 @@ class AndroidProviderGateway(private val context: Context) : ProviderGateway {
 
     override suspend fun prepare(id: String, forceTokenRefresh: Boolean): PreparedTunnel {
         releaseLease()
+        // A reconnect creates a new gateway/activity; never let the old lease outlive its revocation.
+        ProviderLeaseReleases.awaitPending()
         requestId?.let { existing ->
             ForegroundSetupService.activeRequests.remove(existing)
             ForegroundSetupService.stopIfIdle()
@@ -48,6 +51,28 @@ class AndroidProviderGateway(private val context: Context) : ProviderGateway {
         lease = null
         // Do not log provider responses here: identity/token errors need not disclose secret material.
         // Best-effort revocation is supplemented by Freestyle's short server-side token expiry.
-        leaseScope.launch { runCatching { withTimeout(15_000) { revocable.revoke() } } }
+        ProviderLeaseReleases.launch(leaseScope, revocable)
+    }
+}
+
+/** Process-wide handoff so a new session cannot reuse a lease whose revocation is still in flight. */
+internal object ProviderLeaseReleases {
+    private val pending = mutableListOf<Job>()
+    private val lock = Any()
+
+    fun launch(scope: CoroutineScope, lease: ProviderLease) {
+        val job = scope.launch {
+            runCatching { withTimeout(15_000) { lease.revoke() } }
+        }
+        synchronized(lock) { pending += job }
+        job.invokeOnCompletion { synchronized(lock) { pending -= job } }
+    }
+
+    suspend fun awaitPending() {
+        while (true) {
+            val jobs = synchronized(lock) { pending.toList() }
+            if (jobs.isEmpty()) return
+            jobs.forEach { it.join() }
+        }
     }
 }

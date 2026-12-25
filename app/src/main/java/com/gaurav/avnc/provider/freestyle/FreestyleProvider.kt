@@ -117,7 +117,8 @@ class FreestyleProvider(
         }
         if (reusable != null && reusable.vmId == vm.id) {
             return@withLock prepared(settings, vm.id, reusable.token, reusable.expiryMs,
-                    FreestyleIdentityLease(api, key, reusable.identityId, leaseStore, cacheScope))
+                    FreestyleIdentityLease(api, key, reusable.identityId, leaseStore, cacheScope),
+                    secrets.vncPassword.orEmpty())
         }
         // Slugs are never used in the grant or token login, even if discovery used one.
         val identity = api.createIdentity(key)
@@ -127,7 +128,8 @@ class FreestyleProvider(
             val token = api.issueToken(key, identity, rfc3339(expiry))
             leaseStore?.save(cacheScope, FreestyleLeaseState(identity, vm.id, token, expiry))
             prepared(settings, vm.id, token, expiry,
-                    FreestyleIdentityLease(api, key, identity, leaseStore, cacheScope))
+                    FreestyleIdentityLease(api, key, identity, leaseStore, cacheScope),
+                    secrets.vncPassword.orEmpty())
         } catch (failure: Throwable) {
             // Revoke a just-created identity even if app/activity cancellation reached this coroutine.
             // The remote token's bounded lifetime remains the fallback for process death/network loss.
@@ -157,8 +159,22 @@ class FreestyleProvider(
         }
     }
 
+    /** Best-effort revocation of a persisted lease when the saved provider is replaced or deleted. */
+    suspend fun revokeStoredLease(settings: ProviderSettings, secrets: ProviderSecrets): Unit = mutex.withLock {
+        val store = leaseStore ?: return@withLock
+        val key = secrets.apiKey.orEmpty()
+        val scope = settings.cacheScope(key)
+        val stored = store.load(scope)
+        if (stored == null) {
+            store.clear(scope)
+            return@withLock
+        }
+        store.clear(scope, stored.identityId)
+        if (key.isNotBlank()) runCatching { api(settings).deleteIdentity(key, stored.identityId) }
+    }
+
     private fun prepared(settings: ProviderSettings, vmId: String, token: String, expiry: Long,
-                         lease: FreestyleIdentityLease) = PreparedTunnel(
+                         lease: FreestyleIdentityLease, vncPassword: String) = PreparedTunnel(
             profileName = settings.label.ifBlank { vmId },
             sshHost = settings.sshHost,
             sshPort = settings.sshPort,
@@ -169,7 +185,7 @@ class FreestyleProvider(
             hostKeyFingerprint = settings.hostKeyFingerprint,
             vncHost = settings.vncHost,
             vncPort = settings.vncPort,
-            vncPassword = "",
+            vncPassword = vncPassword,
             expiryMs = expiry,
             canRefreshToken = true,
             lease = lease,
@@ -294,7 +310,9 @@ class HttpFreestyleApi(endpoint: URI) : FreestyleApi {
                 request.setRequestProperty("Authorization", "Bearer $key")
             }
         } catch (error: ProviderHttpException) {
-            val body = error.from { json.decodeFromString<FreestyleErrorBody>(it) }
+            val body = error.fromOrElse({ json.decodeFromString<FreestyleErrorBody>(it) }) {
+                FreestyleErrorBody(message = "Freestyle request failed (HTTP ${error.status})")
+            }
             throw com.gaurav.avnc.provider.instabox.InstaboxException(error.status, com.gaurav.avnc.provider.instabox.InstaboxError(
                     code = "freestyle_error",
                     message = body.message ?: body.error ?: "Freestyle rejected request",

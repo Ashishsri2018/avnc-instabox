@@ -64,6 +64,10 @@ object ProviderProtocolApi {
     fun <T> parseError(text: String, status: Int, decode: (String) -> T): T = try { decode(text) }
     catch (_: Exception) { throw IllegalStateException("Malformed provider error response (HTTP $status)") }
 
+    /** Error bodies from proxies are not guaranteed to follow the provider envelope. */
+    fun <T> parseErrorOr(text: String, status: Int, decode: (String) -> T, fallback: () -> T): T =
+            try { decode(text) } catch (_: Exception) { fallback() }
+
     private fun InputStream.boundedText(): String = use { stream ->
         val buffer = ByteArray(8_192)
         val output = java.io.ByteArrayOutputStream()
@@ -82,4 +86,6 @@ class ProviderHttpException(val status: Int, name: String, private val body: Str
         IllegalStateException("$name HTTP $status") {
     fun from(): Nothing = throw this
     fun <T> from(decode: (String) -> T): T = ProviderProtocolApi.parseError(body, status, decode)
+    fun <T> fromOrElse(decode: (String) -> T, fallback: () -> T): T =
+            ProviderProtocolApi.parseErrorOr(body, status, decode, fallback)
 }

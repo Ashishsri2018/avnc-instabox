@@ -42,7 +42,7 @@ data class ProviderSettings(
 )
 
 @kotlinx.serialization.Serializable
-class ProviderSecrets(
+data class ProviderSecrets(
         val apiKey: String? = null,
         val token: String? = null,
         val sshPassword: String? = null,
