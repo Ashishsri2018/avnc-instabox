@@ -17,8 +17,8 @@ android {
         applicationId = "com.gaurav.avnc.instabox"
         minSdk = 21
         targetSdk = 36
-        versionCode = 56
-        versionName = "3.3.4"
+        versionCode = 57
+        versionName = "3.3.1.5"
 
         javaCompileOptions {
             annotationProcessorOptions {
