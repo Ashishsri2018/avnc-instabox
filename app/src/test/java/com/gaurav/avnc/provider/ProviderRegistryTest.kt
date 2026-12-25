@@ -11,6 +11,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 
 class ProviderRegistryTest {
     @Test
@@ -27,6 +28,7 @@ class ProviderRegistryTest {
         assertEquals("SHA256:manual-test-pin", prepared.hostKeyFingerprint)
         assertEquals(5, prepared.imageQuality)
         assertFalse(prepared.useRawEncoding)
+        assertNull(prepared.requestedDesktopSize)
         assertFalse(prepared.toString().contains("custom-user-token"))
     }
 
@@ -53,6 +55,19 @@ class ProviderRegistryTest {
         val profile = prepared.toServerProfile()
         assertEquals(2, profile.imageQuality)
         assertTrue(profile.useRawEncoding)
+    }
+
+    @Test
+    fun requestedDesktopSizeIsOptionalAndRangeChecked() {
+        val sized = PreparedTunnel("Custom", "ssh.example.test", 22, SshAuthMode.PASSWORD,
+                "custom-user", "password", "", "", "127.0.0.1", 5900,
+                desktopWidth = 1024, desktopHeight = 768)
+        assertEquals(1024 to 768, sized.requestedDesktopSize)
+        assertFailsWith<IllegalArgumentException> {
+            PreparedTunnel("Custom", "ssh.example.test", 22, SshAuthMode.PASSWORD,
+                    "custom-user", "password", "", "", "127.0.0.1", 5900,
+                    desktopWidth = 100, desktopHeight = 768)
+        }
     }
 
     @Test

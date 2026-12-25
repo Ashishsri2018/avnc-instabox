@@ -45,6 +45,18 @@ class FreestyleProviderTest {
     }
 
     @Test
+    fun prepareForwardsDesktopSizeForRemoteResize() = runBlocking {
+        val api = FakeFreestyleApi().apply { vm = FreestyleVm("vm-real-id", "running") }
+        val prepared = FreestyleProvider({ api }, clock = { 0 }, waiter = {})
+                .prepare(ProviderSettings(connector = "freestyle-api", apiBaseUrl = "https://api.freestyle.sh",
+                        machineId = "vm-real-id", sshHost = "beta-ssh.freestyle.sh",
+                        width = 1600, height = 900), ProviderSecrets(apiKey = "fixture-key"))
+        assertEquals(1600, prepared.desktopWidth)
+        assertEquals(900, prepared.desktopHeight)
+        assertEquals(1600 to 900, prepared.requestedDesktopSize)
+    }
+
+    @Test
     fun failedGrantDeletesTemporaryIdentity() = runBlocking {
         val api = FakeFreestyleApi().apply { failGrant = true }
         val provider = FreestyleProvider({ api }, clock = { 0 }, waiter = {})

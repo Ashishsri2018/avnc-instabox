@@ -377,6 +377,26 @@ Java_com_gaurav_avnc_vnc_VncClient_nativeInit(JNIEnv *env, jobject /*thiz*/, jlo
     return JNI_FALSE;
 }
 
+static void flushPendingDesktopSize(rfbClient *client) {
+    auto ex = getClientExtension(client);
+    int width = 0;
+    int height = 0;
+
+    LOCK(ex->mutex);
+    if (client->screen.width != 0 || client->screen.height != 0) {
+        if (ex->pendingDesktopWidth > 0 && ex->pendingDesktopHeight > 0) {
+            width = ex->pendingDesktopWidth;
+            height = ex->pendingDesktopHeight;
+            ex->pendingDesktopWidth = 0;
+            ex->pendingDesktopHeight = 0;
+        }
+    }
+    UNLOCK(ex->mutex);
+
+    if (width > 0 && height > 0)
+        SendExtDesktopSize(client, (uint16_t) width, (uint16_t) height);
+}
+
 extern "C"
 JNIEXPORT void JNICALL
 Java_com_gaurav_avnc_vnc_VncClient_nativeCleanup(JNIEnv *env, jobject /*thiz*/,
@@ -406,8 +426,17 @@ Java_com_gaurav_avnc_vnc_VncClient_nativeProcessServerMessage(JNIEnv * /*env*/, 
     if (waitResult == 0) // Timeout
         return JNI_TRUE;
 
-    if (waitResult > 0 && HandleRFBServerMessage(client))
-        return JNI_TRUE;
+    if (waitResult > 0) {
+        auto ex = getClientExtension(client);
+        LOCK(ex->mutex);
+        rfbBool handled = HandleRFBServerMessage(client);
+        UNLOCK(ex->mutex);
+
+        if (handled) {
+            flushPendingDesktopSize(client);
+            return JNI_TRUE;
+        }
+    }
 
     return JNI_FALSE;
 }
@@ -473,7 +502,24 @@ extern "C"
 JNIEXPORT jboolean JNICALL
 Java_com_gaurav_avnc_vnc_VncClient_nativeSetDesktopSize(JNIEnv * /*env*/, jobject /*thiz*/, jlong client_ptr,
                                                         jint width, jint height) {
-    return (jboolean) SendExtDesktopSize((rfbClient *) client_ptr, width, height);
+    if (width <= 0 || height <= 0 || width > 65535 || height > 65535)
+        return JNI_FALSE;
+
+    auto client = (rfbClient *) client_ptr;
+    auto ex = getClientExtension(client);
+    rfbBool result = TRUE;
+
+    LOCK(ex->mutex);
+    if (client->screen.width == 0 && client->screen.height == 0) {
+        // Wait until the server has sent ExtendedDesktopSize metadata.
+        ex->pendingDesktopWidth = width;
+        ex->pendingDesktopHeight = height;
+    } else {
+        result = SendExtDesktopSize(client, (uint16_t) width, (uint16_t) height);
+    }
+    UNLOCK(ex->mutex);
+
+    return (jboolean) result;
 }
 
 extern "C"
@@ -521,26 +567,48 @@ Java_com_gaurav_avnc_vnc_VncClient_nativeUploadFrameTexture(JNIEnv * /*env*/, jo
                                                             jlong client_ptr) {
     auto client = (rfbClient *) client_ptr;
     auto ex = getClientExtension(client);
+    uint8_t *snapshot = nullptr;
+    int width = 0;
+    int height = 0;
 
     LOCK(ex->mutex);
 
-    if (client->frameBuffer) {
-        glTexImage2D(GL_TEXTURE_2D,
-                     0,
-                     GL_RGBA,
-                     ex->fbRealWidth,
-                     ex->fbRealHeight,
-                     0,
-                     GL_RGBA,
-                     GL_UNSIGNED_BYTE,
-                     client->frameBuffer);
-
-        // Note: client->frameBuffer data is actually in 'BGRA' format, instead of 'RGBA'.
-        // But OpenGL ES doesn't support that directly. So we use 'GL_RGBA' here, and flip
-        // the components to correct order inside fragment shader.
+    if (client->frameBuffer && ex->fbRealWidth > 0 && ex->fbRealHeight > 0) {
+        uint64_t required = (uint64_t) ex->fbRealWidth * ex->fbRealHeight * client->format.bitsPerPixel / 8;
+        if (required > 0 && required <= SIZE_MAX) {
+            if (ex->uploadBufferSize < (size_t) required) {
+                auto resized = static_cast<uint8_t *>(realloc(ex->uploadBuffer, (size_t) required));
+                if (resized) {
+                    ex->uploadBuffer = resized;
+                    ex->uploadBufferSize = (size_t) required;
+                }
+            }
+            if (ex->uploadBuffer && ex->uploadBufferSize >= (size_t) required) {
+                memcpy(ex->uploadBuffer, client->frameBuffer, (size_t) required);
+                snapshot = ex->uploadBuffer;
+                width = ex->fbRealWidth;
+                height = ex->fbRealHeight;
+            }
+        }
     }
 
     UNLOCK(ex->mutex);
+
+    if (snapshot) {
+        glTexImage2D(GL_TEXTURE_2D,
+                     0,
+                     GL_RGBA,
+                     width,
+                     height,
+                     0,
+                     GL_RGBA,
+                     GL_UNSIGNED_BYTE,
+                     snapshot);
+
+        // Note: snapshot data is actually in 'BGRA' format, instead of 'RGBA'.
+        // But OpenGL ES doesn't support that directly. So we use 'GL_RGBA' here, and flip
+        // the components to correct order inside fragment shader.
+    }
 }
 
 extern "C"

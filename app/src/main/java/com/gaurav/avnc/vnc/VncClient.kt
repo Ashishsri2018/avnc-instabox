@@ -9,6 +9,7 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -85,6 +86,9 @@ class VncClient(private val observer: Observer) {
      * If true, client stops sending framebuffer update requests to server
      */
     val frameBufferUpdatesPaused = AtomicBoolean(false)
+
+    private val framebufferVersionCounter = AtomicLong(0)
+    val frameBufferVersion: Long get() = framebufferVersionCounter.get()
 
 
     /**
@@ -391,10 +395,16 @@ class VncClient(private val observer: Observer) {
     }
 
     @Keep
-    private fun cbFinishedFrameBufferUpdate() = observer.onFramebufferUpdated()
+    private fun cbFinishedFrameBufferUpdate() {
+        framebufferVersionCounter.incrementAndGet()
+        observer.onFramebufferUpdated()
+    }
 
     @Keep
-    private fun cbFramebufferSizeChanged(w: Int, h: Int) = observer.onFramebufferSizeChanged(w, h)
+    private fun cbFramebufferSizeChanged(w: Int, h: Int) {
+        framebufferVersionCounter.incrementAndGet()
+        observer.onFramebufferSizeChanged(w, h)
+    }
 
 
     @Keep
@@ -409,7 +419,7 @@ class VncClient(private val observer: Observer) {
     @Keep
     private fun cbHandleCursorInfo(width: Int, height: Int, xHot: Int, yHot: Int) {
         cursorInfo = CursorInfo(width, height, xHot, yHot)
-        cbFinishedFrameBufferUpdate() // Fake call to trigger rendering
+        observer.onFramebufferUpdated() // Only the cursor texture needs a redraw.
     }
 
 

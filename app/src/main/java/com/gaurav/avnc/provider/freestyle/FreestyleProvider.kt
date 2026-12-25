@@ -191,6 +191,8 @@ class FreestyleProvider(
             lease = lease,
             imageQuality = settings.imageQuality,
             useRawEncoding = settings.useRawEncoding,
+            desktopWidth = settings.width,
+            desktopHeight = settings.height,
     )
 
     private suspend fun awaitRunning(api: FreestyleApi, key: String, machineId: String): FreestyleVm {

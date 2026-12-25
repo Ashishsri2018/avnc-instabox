@@ -21,6 +21,7 @@ import android.opengl.GLES20.glViewport
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import com.gaurav.avnc.viewmodel.VncViewModel
+import com.gaurav.avnc.vnc.VncClient
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -34,6 +35,8 @@ class Renderer(val viewModel: VncViewModel) : GLSurfaceView.Renderer {
     private lateinit var program: Program
     private lateinit var frame: Frame
     private lateinit var cursor: Cursor
+    private var uploadedClient: VncClient? = null
+    private var uploadedFrameVersion = -1L
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         glClearColor(0f, 0f, 0f, 1f)
@@ -41,6 +44,8 @@ class Renderer(val viewModel: VncViewModel) : GLSurfaceView.Renderer {
         frame = Frame()
         cursor = Cursor()
         program = Program()
+        uploadedClient = null
+        uploadedFrameVersion = -1L
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -101,7 +106,12 @@ class Renderer(val viewModel: VncViewModel) : GLSurfaceView.Renderer {
 
         frame.updateFbSize(state.fbWidth, state.fbHeight)
         frame.bind(program)
-        client.uploadFrameTexture()
+        val version = client.frameBufferVersion
+        if (uploadedClient !== client || uploadedFrameVersion != version) {
+            client.uploadFrameTexture()
+            uploadedClient = client
+            uploadedFrameVersion = version
+        }
         frame.draw()
 
         program.validate()

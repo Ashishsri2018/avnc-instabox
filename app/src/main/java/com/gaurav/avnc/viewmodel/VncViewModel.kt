@@ -135,6 +135,7 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
     private var providerCanRefreshToken = false
     private var providerRetryState = ProviderRetryState()
     private var providerTunnelExpiryMs: Long? = null
+    private var providerDesktopSize: Pair<Int, Int>? = null
 
     /** Test seams are Android-free; production uses actual foreground service and encrypted repository. */
     internal var providerGateway: ProviderGateway = AndroidProviderGateway(app)
@@ -284,6 +285,7 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
         providerPreparationInProgress = true
         providerRetryState = ProviderRetryState(forceTokenRefresh)
         providerTunnelExpiryMs = null
+        providerDesktopSize = null
         profile = ServerProfile(name = "Provisioned desktop")
         profileLive.value = profile
         state.value = State.Connecting
@@ -295,6 +297,7 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
                     profileLive.value = profile
                     providerTunnelExpiryMs = prepared.expiryMs
                     providerCanRefreshToken = prepared.canRefreshToken
+                    providerDesktopSize = prepared.requestedDesktopSize
                     providerSessionPrepared = true
                     providerPreparationInProgress = false
                     state.value = State.Created
@@ -590,6 +593,7 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
                         profileLive.value = profile
                         providerTunnelExpiryMs = it.expiryMs
                         providerCanRefreshToken = it.canRefreshToken
+                        providerDesktopSize = it.requestedDesktopSize
                     }
                     providerNeedsTokenRefresh = false
                     providerPreparationInProgress = false
@@ -622,6 +626,12 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
                 this@VncViewModel.client = vncClient
                 this@VncViewModel.messenger = messenger
                 state.value = State.Connected
+
+                if (providerId != null) {
+                    providerDesktopSize?.let { (width, height) ->
+                        messenger.setDesktopSize(width, height)
+                    }
+                }
 
                 rememberLoginInfo()
 
@@ -702,6 +712,7 @@ class VncViewModel(app: Application) : BaseViewModel(app) {
         override fun onFramebufferSizeChanged(width: Int, height: Int) {
             launchMain {
                 frameState.setFramebufferSize(width.toFloat(), height.toFloat())
+                refreshFrameView()
             }
         }
 

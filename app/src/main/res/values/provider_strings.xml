@@ -92,6 +92,7 @@
     <string name="provider_error">Provider HTTP %1$d</string>
     <string name="provider_desktop_auto">This connector installs and starts the desktop automatically if needed.</string>
     <string name="provider_desktop_user">A VNC server must already be running at the target address inside this VM; this connector does not install it.</string>
+    <string name="provider_desktop_resize_help">Requests this size from the running VNC server after connecting. The server must support remote desktop resize.</string>
     <string name="provider_invalid_number">Enter a valid number.</string>
     <string name="provider_ssh_token">Manual SSH token / exact username</string>
 </resources>

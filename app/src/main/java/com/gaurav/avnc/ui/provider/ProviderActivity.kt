@@ -382,7 +382,11 @@ class ProviderEditorActivity : AppCompatActivity() {
         binding.tokenLayout.isVisible = manual && mode == SshAuthMode.SSH_AUTH_TOKEN
         binding.sshPasswordLayout.isVisible = manual && mode == SshAuthMode.PASSWORD
         binding.privateKeyLayout.isVisible = manual && mode == SshAuthMode.PRIVATE_KEY
-        binding.desktopSizeRow.isVisible = instabox
+        val configurableDesktop = instabox || choice == ProviderRegistry.FREESTYLE
+        binding.desktopSizeRow.isVisible = configurableDesktop
+        binding.desktopSizeHelp.isVisible = configurableDesktop
+        binding.desktopSizeHelp.setText(if (instabox) R.string.provider_desktop_auto
+                else R.string.provider_desktop_resize_help)
     }
 
     private fun setAdvancedExpanded(expanded: Boolean) {

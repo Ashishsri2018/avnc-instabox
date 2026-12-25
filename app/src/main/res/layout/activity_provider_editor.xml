@@ -489,6 +489,14 @@
                                         android:singleLine="true" />
                                 </com.google.android.material.textfield.TextInputLayout>
                             </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/desktopSizeHelp"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:textAppearance="?attr/textAppearanceBodySmall"
+                                android:textColor="?android:attr/textColorSecondary" />
                         </LinearLayout>
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>

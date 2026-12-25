@@ -93,6 +93,8 @@ class PreparedTunnel(
         val lease: ProviderLease? = null,
         val imageQuality: Int = 5,
         val useRawEncoding: Boolean = false,
+        val desktopWidth: Int = 0,
+        val desktopHeight: Int = 0,
 ) {
     init {
         require(sshHost.isNotBlank()) { "SSH gateway host is required" }
@@ -100,8 +102,15 @@ class PreparedTunnel(
         require(vncHost.isNotBlank()) { "VNC target host is required" }
         require(vncPort in 1..65535) { "VNC port must be between 1 and 65535" }
         require(imageQuality in 0..9) { "VNC image quality must be between 0 and 9" }
+        require((desktopWidth == 0 && desktopHeight == 0) ||
+                (desktopWidth in 800..2560 && desktopHeight in 600..1600)) {
+            "Desktop size must be 800-2560 by 600-1600"
+        }
         if (authMode == SshAuthMode.PRIVATE_KEY) require(privateKey.isNotBlank()) { "A private key is required" }
     }
+
+    val requestedDesktopSize: Pair<Int, Int>?
+        get() = if (desktopWidth > 0 && desktopHeight > 0) desktopWidth to desktopHeight else null
 
     override fun toString() = "PreparedTunnel(sshHost=$sshHost, sshPort=$sshPort, authMode=$authMode, vncHost=$vncHost, vncPort=$vncPort, expiryMs=$expiryMs)"
 }
@@ -166,7 +175,8 @@ class CompatibleRestProvider(private val apiFactory: (URI) -> ProviderApi, priva
                     hostKeyFingerprint = settings.hostKeyFingerprint.ifBlank { token.hostKeyFingerprint },
                     vncHost = settings.vncHost, vncPort = settings.vncPort, vncPassword = secrets.vncPassword.orEmpty(),
                     expiryMs = token.expiryMs(), canRefreshToken = true,
-                    imageQuality = settings.imageQuality, useRawEncoding = settings.useRawEncoding)
+                    imageQuality = settings.imageQuality, useRawEncoding = settings.useRawEncoding,
+                    desktopWidth = settings.width, desktopHeight = settings.height)
         }
     }
 

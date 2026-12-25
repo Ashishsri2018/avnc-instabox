@@ -10,6 +10,9 @@
 #define AVNC_CLIENTEX_H
 
 #include <jni.h>
+#include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
 #include "Cursor.h"
 
 /**
@@ -30,7 +33,15 @@ struct ClientEx {
     // Cursor data used for client-side cursor rendering
     Cursor *cursor;
 
-    // Protects modification to framebuffer & cursor
+    // Renderer-owned snapshot used to upload a coherent frame without blocking the receiver on GL.
+    uint8_t *uploadBuffer;
+    size_t uploadBufferSize;
+
+    // Desktop resize requested before the server sent its ExtendedDesktopSize metadata.
+    int pendingDesktopWidth;
+    int pendingDesktopHeight;
+
+    // Recursive because libvncclient callbacks re-enter while the receiver lock is held.
     MUTEX(mutex);
 };
 
@@ -64,8 +75,16 @@ void setManagedClient(rfbClient *client, jobject managedClient) {
 ClientEx *assignClientExtension(rfbClient *client) {
     auto ex = (ClientEx *) malloc(sizeof(ClientEx));
     if (ex) {
-        INIT_MUTEX(ex->mutex);
+        pthread_mutexattr_t attr;
+        pthread_mutexattr_init(&attr);
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init(&ex->mutex, &attr);
+        pthread_mutexattr_destroy(&attr);
         ex->cursor = nullptr;
+        ex->uploadBuffer = nullptr;
+        ex->uploadBufferSize = 0;
+        ex->pendingDesktopWidth = 0;
+        ex->pendingDesktopHeight = 0;
         setClientExtension(client, ex);
     }
     return ex;
@@ -79,6 +98,7 @@ void freeClientExtension(rfbClient *client) {
     if (ex) {
         TINI_MUTEX(ex->mutex);
         freeCursor(ex->cursor);
+        free(ex->uploadBuffer);
         free(ex);
         setClientExtension(client, nullptr);
     }
