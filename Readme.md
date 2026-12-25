@@ -111,6 +111,13 @@ by SSH and already runs a VNC server.
 - Release APKs are currently signed with the Android debug certificate for
   sideloading, not with a Play Store/release keystore.
 
+### Release signing
+
+Release builds are signed with the existing certificate when all four
+environment variables are set: `AVNC_KEYSTORE_PATH`,
+`AVNC_KEYSTORE_PASSWORD`, `AVNC_KEY_ALIAS`, and `AVNC_KEY_PASSWORD`. Keep the
+keystore and passwords outside the repository.
+
 -------------------------------------------------------------------------------
 
 

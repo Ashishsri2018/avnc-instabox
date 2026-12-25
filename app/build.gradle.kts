@@ -1,5 +1,16 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+val signingEnv = listOf(
+        "AVNC_KEYSTORE_PATH",
+        "AVNC_KEYSTORE_PASSWORD",
+        "AVNC_KEY_ALIAS",
+        "AVNC_KEY_PASSWORD",
+).associateWith { System.getenv(it) }
+val hasEnvSigning = signingEnv.values.all { !it.isNullOrBlank() }
+if (signingEnv.values.any { !it.isNullOrBlank() } && !hasEnvSigning) {
+    throw GradleException("Set all of AVNC_KEYSTORE_PATH, AVNC_KEYSTORE_PASSWORD, AVNC_KEY_ALIAS and AVNC_KEY_PASSWORD to sign release builds")
+}
+
 plugins {
     id("com.android.application") version "9.2.1"
     id("org.jetbrains.kotlin.plugin.serialization") version "2.2.20"
@@ -44,6 +55,17 @@ android {
         getByName("androidTest").assets.directories += "$projectDir/roomSchema"
     }
 
+    signingConfigs {
+        if (hasEnvSigning) {
+            create("release") {
+                storeFile = file(signingEnv.getValue("AVNC_KEYSTORE_PATH")!!)
+                storePassword = signingEnv.getValue("AVNC_KEYSTORE_PASSWORD")
+                keyAlias = signingEnv.getValue("AVNC_KEY_ALIAS")
+                keyPassword = signingEnv.getValue("AVNC_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
 
         debug {
@@ -55,12 +77,16 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (hasEnvSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
 
         create("ci") {
             initWith(getByName("release"))
             applicationIdSuffix = ".ci"
             versionNameSuffix = " (CI)"
+            signingConfig = null
         }
     }
 
